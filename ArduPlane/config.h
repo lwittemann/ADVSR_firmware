@@ -1,6 +1,7 @@
 #pragma once
 
 #include "defines.h"
+#include <AP_HAL/AP_HAL_Boards.h>
 
 //////////////////////////////////////////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
@@ -9,11 +10,7 @@
 //////////////////////////////////////////////////////////////////////////////
 
 #ifdef CONFIG_APM_HARDWARE
-#error CONFIG_APM_HARDWARE option is depreated! use CONFIG_HAL_BOARD instead.
-#endif
-
-#ifndef MAV_SYSTEM_ID
- # define MAV_SYSTEM_ID          1
+#error CONFIG_APM_HARDWARE option is deprecated! use CONFIG_HAL_BOARD instead.
 #endif
 
 //////////////////////////////////////////////////////////////////////////////
@@ -138,8 +135,11 @@
 #ifndef THROTTLE_MIN
  # define THROTTLE_MIN                   0 // percent
 #endif
-#ifndef THROTTLE_CRUISE
- # define THROTTLE_CRUISE                45
+#ifdef THROTTLE_CRUISE
+#error THROTTLE_CRUISE was renamed to AP_PLANE_TRIM_THROTTLE_DEFAULT
+#endif
+#ifndef AP_PLANE_TRIM_THROTTLE_DEFAULT
+ # define AP_PLANE_TRIM_THROTTLE_DEFAULT                45
 #endif
 #ifndef THROTTLE_MAX
  # define THROTTLE_MAX                   100
@@ -208,6 +208,14 @@
 #ifndef AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED
  #define AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED 1
 #endif
+
+#ifndef HAL_QUADPLANE_ENABLED
+#define HAL_QUADPLANE_ENABLED 1
+#endif
+
+#ifndef AP_PLANE_TAILSITTER_ENABLED
+#define AP_PLANE_TAILSITTER_ENABLED HAL_QUADPLANE_ENABLED
+#endif //  AP_PLANE_TAILSITTER_ENABLED
 
 //////////////////////////////////////////////////////////////////////////////
 //  EKF Failsafe

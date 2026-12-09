@@ -51,6 +51,7 @@ SECTIONS
     {
         KEEP(*(.vectors))
     } > flash
+    __firmware_crc_start__ = LOADADDR(startup);
 
     constructors : ALIGN(4) SUBALIGN(4)
     {
@@ -74,8 +75,13 @@ SECTIONS
         *(.ap_romfs*)
         /* moving GCS_MAVLink to ext_flash */
         lib/lib*.a:GCS*.*(.text* .rodata*)
+        lib/lib*.a:AP_OSD*.*(.text* .rodata*)
+        lib/lib*.a:AP_TempCalibration*.*(.text* .rodata*)
+        lib/lib*.a:AP_AccelCal*.*(.text* .rodata*)
         *(.extflash)
     } > ext_flash
+    __firmware_crc_ext_start__ = ADDR(.extflash);
+    __firmware_crc_ext_end__ = ADDR(.extflash) + SIZEOF(.extflash);
 
     .text : ALIGN(4) SUBALIGN(4)
     {
@@ -83,6 +89,9 @@ SECTIONS
            positive isn't found by the bootloader (eg. ROMFS) */
         KEEP(*(.apsec_data));
         KEEP(*(.app_descriptor));
+        PROVIDE(__usb_debug_text_start = .);
+        *USB_Debug.cpp*.o(.text .text.*)
+        PROVIDE(__usb_debug_text_end = .);
         *(.text)
         *(.text.*)
         *(.rodata)
@@ -179,6 +188,7 @@ SECTIONS
         *(.ram0_init.*)
         . = ALIGN(4);
     } > ram0 AT > flash
+    __firmware_crc_end__ = LOADADDR(.ram0_init) + SIZEOF(.ram0_init);
 
     .ram0 (NOLOAD) : ALIGN(4)
     {
@@ -206,6 +216,8 @@ SECTIONS
     /* The crash log uses the unused part of a flash section.*/
     .crash_log (NOLOAD) :
     {
+        /* signed mixed-flash images append a 76-byte signature trailer */
+        . += 76;
         . = ALIGN(32);
         __crash_log_base__ = .;
         . = ORIGIN(flash) + LENGTH(flash);

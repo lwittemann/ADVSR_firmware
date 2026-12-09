@@ -45,10 +45,10 @@ class AC_WeatherVane {
         AP_Float _max_vel_z;
         AP_Int8 _landing_direction;
         AP_Int8 _takeoff_direction;
-        AP_Int16 _options;
+        AP_UInt16 _options;
 
         float last_output;
-        bool active_msg_sent;
+        Direction active_msg_dir;
         uint32_t first_activate_ms;
         uint32_t last_check_ms;
 

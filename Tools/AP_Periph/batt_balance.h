@@ -1,6 +1,6 @@
 #pragma once
 
-#ifdef HAL_PERIPH_ENABLE_BATTERY_BALANCE
+#if AP_PERIPH_BATTERY_BALANCE_ENABLED
 
 class BattBalance {
 public:
@@ -11,7 +11,7 @@ public:
 
 private:
     AP_Int8 num_cells;
-    AP_Int8 id;
+    AP_UInt8 id;
     AP_Int8 cell1_pin;
     AP_Float rate;
     uint32_t last_send_ms;
@@ -20,5 +20,5 @@ private:
     uint8_t cells_allocated;
 };
 
-#endif // HAL_PERIPH_ENABLE_BATTERY_BALANCE
+#endif // AP_PERIPH_BATTERY_BALANCE_ENABLED
 

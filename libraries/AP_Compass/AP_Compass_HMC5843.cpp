@@ -26,7 +26,6 @@
 #if AP_COMPASS_HMC5843_ENABLED
 
 #include <assert.h>
-#include <utility>
 #include <stdio.h>
 
 #include <AP_Math/AP_Math.h>
@@ -92,9 +91,9 @@ extern const AP_HAL::HAL& hal;
 #define HMC5843_REG_ID_A 0x0A
 
 
-AP_Compass_HMC5843::AP_Compass_HMC5843(AP_HMC5843_BusDriver *bus,
+AP_Compass_HMC5843::AP_Compass_HMC5843(AP_HMC5843_BusDriver &bus,
                                        bool force_external, enum Rotation rotation)
-    : _bus(bus)
+    : _bus(&bus)
     , _rotation(rotation)
     , _force_external(force_external)
 {
@@ -105,21 +104,22 @@ AP_Compass_HMC5843::~AP_Compass_HMC5843()
     delete _bus;
 }
 
-AP_Compass_Backend *AP_Compass_HMC5843::probe(AP_HAL::OwnPtr<AP_HAL::Device> dev,
+AP_Compass_Backend *AP_Compass_HMC5843::probe(AP_HAL::Device &dev,
                                               bool force_external,
                                               enum Rotation rotation)
 {
-    if (!dev) {
-        return nullptr;
-    }
-    AP_HMC5843_BusDriver *bus = NEW_NOTHROW AP_HMC5843_BusDriver_HALDevice(std::move(dev));
+    AP_HMC5843_BusDriver *bus = NEW_NOTHROW AP_HMC5843_BusDriver_HALDevice(dev);
     if (!bus) {
         return nullptr;
     }
 
-    AP_Compass_HMC5843 *sensor = NEW_NOTHROW AP_Compass_HMC5843(bus, force_external, rotation);
-    if (!sensor || !sensor->init()) {
-        delete sensor;
+    AP_Compass_HMC5843 *sensor = NEW_NOTHROW AP_Compass_HMC5843(*bus, force_external, rotation);
+    if (sensor == nullptr) {
+        delete bus;
+        return nullptr;
+    }
+    if (!sensor->init()) {
+        delete sensor;  // sensor's destructor deletes bus
         return nullptr;
     }
 
@@ -138,7 +138,7 @@ AP_Compass_Backend *AP_Compass_HMC5843::probe_mpu6000(enum Rotation rotation)
         return nullptr;
     }
 
-    AP_Compass_HMC5843 *sensor = NEW_NOTHROW AP_Compass_HMC5843(bus, false, rotation);
+    AP_Compass_HMC5843 *sensor = NEW_NOTHROW AP_Compass_HMC5843(*bus, false, rotation);
     if (!sensor || !sensor->init()) {
         delete sensor;
         return nullptr;
@@ -196,15 +196,14 @@ bool AP_Compass_HMC5843::init()
 
     //register compass instance
     _bus->set_device_type(DEVTYPE_HMC5883);
-    if (!register_compass(_bus->get_bus_id(), _compass_instance)) {
+    if (!register_compass(_bus->get_bus_id())) {
         return false;
     }
-    set_dev_id(_compass_instance, _bus->get_bus_id());
 
-    set_rotation(_compass_instance, _rotation);
+    set_rotation(_rotation);
     
     if (_force_external) {
-        set_external(_compass_instance, true);
+        set_external(true);
     }
 
     // read from sensor at 75Hz
@@ -241,14 +240,14 @@ void AP_Compass_HMC5843::_timer()
     raw_field *= _gain_scale;
 
     // rotate to the desired orientation
-    if (is_external(_compass_instance)) {
+    if (is_external()) {
         raw_field.rotate(ROTATION_YAW_90);
     }
 
     // We expect to do reads at 10Hz, and  we get new data at most 75Hz, so we
     // don't expect to accumulate more than 8 before a read; let's make it
     // 14 to give more room for the initialization phase
-    accumulate_sample(raw_field, _compass_instance, 14);
+    accumulate_sample(raw_field, 14);
 }
 
 /*
@@ -266,7 +265,7 @@ void AP_Compass_HMC5843::read()
         return;
     }
 
-    drain_accumulated_samples(_compass_instance, &_scaling);
+    drain_accumulated_samples(&_scaling);
 }
 
 bool AP_Compass_HMC5843::_setup_sampling_mode()
@@ -453,8 +452,8 @@ bool AP_Compass_HMC5843::_calibrate()
 }
 
 /* AP_HAL::Device implementation of the HMC5843 */
-AP_HMC5843_BusDriver_HALDevice::AP_HMC5843_BusDriver_HALDevice(AP_HAL::OwnPtr<AP_HAL::Device> dev)
-    : _dev(std::move(dev))
+AP_HMC5843_BusDriver_HALDevice::AP_HMC5843_BusDriver_HALDevice(AP_HAL::Device &dev)
+    : _dev(&dev)
 {
     // set read and auto-increment flags on SPI
     if (_dev->bus_type() == AP_HAL::Device::BUS_TYPE_SPI) {

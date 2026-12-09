@@ -78,14 +78,13 @@ void UARTDriver::_begin(uint32_t b, uint16_t rxS, uint16_t txS)
 
     while (_in_timer) hal.scheduler->delay(1);
 
-    _device->set_speed(b);
-
     bool clear_buffers = false;
-    if (b != 0) {
-        if (_baudrate != b && hal.console != this) {
+    if (b != 0 && _baudrate != b) {
+        _device->set_speed(b);
+        _baudrate = b;
+        if (hal.console != this) {
             clear_buffers = true;
         }
-        _baudrate = b;
     }
 
     _allocate_buffers(rxS, txS);
@@ -415,7 +414,7 @@ void UARTDriver::_timer_tick(void)
     _in_timer = false;
 }
 
-void UARTDriver::configure_parity(uint8_t v) {
+void UARTDriver::_configure_parity(uint8_t v) {
     UARTDriver::parity = v;
     _device->set_parity(v);
 }

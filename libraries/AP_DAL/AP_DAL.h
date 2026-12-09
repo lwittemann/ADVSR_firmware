@@ -1,5 +1,19 @@
 #pragma once
 
+/*
+  The DAL (Data Abstraction Layer) acts as an intermediary between ArduPilot's AHRS state estimators and its data sources.  Currently the only in-tree estimators using the DAL are the EKF2 and EKF3 estimators.
+
+  When LOG_REPLAY is set to 1 all data entering the DAL is logged into ArduPilot's onboard ("dataflash") log.  LOG_DISARMED should be set when LOG_REPLAY is set.  Data is recorded in "frames" corresponding to a run of the EKF update functions.
+
+  The logs produced in this manner can be "replayed" via a "replay" tool.  Data frames are read from the log and the estimator's update methods called to run an update cycle based on that data.
+
+  In this way estimator problems can be reproduced from logs from real vehicles.
+
+  Replay also allows for adjustment of the EKF's tunables to produce better estimates for given logs (and hopefully the vehicle the logs were produced from.
+
+  See also https://ardupilot.org/dev/docs/testing-with-replay.html
+*/
+
 #include "AP_DAL_InertialSensor.h"
 #include "AP_DAL_Baro.h"
 #include "AP_DAL_GPS.h"
@@ -87,8 +101,19 @@ public:
     void log_writeDefaultAirSpeed3(const float aspeed, const float uncertainty);
     void log_writeEulerYawAngle(float yawAngle, float yawAngleErr, uint32_t timeStamp_ms, uint8_t type);
 
-    enum class StateMask {
+    enum class RFRNFlags {
         ARMED = (1U<<0),
+        UNUSED = (1U<<1),
+        FLY_FORWARD = (1U<<2),
+        AHRS_AIRSPEED_SENSOR_ENABLED_UNUSED = (1U<<3),
+        OPTICALFLOW_ENABLED = (1U<<4),
+        WHEELENCODER_ENABLED = (1U<<5),
+        TAKEOFF_EXPECTED = (1U<<6),
+        TOUCHDOWN_EXPECTED = (1U<<7),
+    };
+
+    enum class RFRNFlags2 {
+        VEHICLE_LANDED = (1U<<0),
     };
 
     // EKF ID for timing checks
@@ -114,7 +139,7 @@ public:
     uint32_t available_memory() const { return _RFRN.available_memory; }
 #endif
 
-    int8_t get_ekf_type(void) const {
+    int8_t configured_ekf_type(void) const {
         return _RFRN.ekf_type;
     }
 
@@ -154,14 +179,9 @@ public:
 
     AP_DAL_Compass &compass() { return _compass; }
 
-    // random methods that AP_NavEKF3 wants to call on AHRS:
-    bool airspeed_sensor_enabled(void) const {
-        return _RFRN.ahrs_airspeed_sensor_enabled;
-    }
-
-    // this replaces AP::ahrs()->EAS2TAS(), which should probably go
-    // away in favour of just using the Baro method.
-    // get apparent to true airspeed ratio
+    // get apparent to true airspeed ratio; this is a sensor input
+    // to the EKFs, captured from the barometer's atmosphere model
+    // in start_frame():
     float get_EAS2TAS(void) const {
         return _RFRN.EAS2TAS;
     }
@@ -182,6 +202,11 @@ public:
         return _RFRN.touchdown_expected;
     }
 
+    // true if the vehicle code reports it has landed
+    bool get_vehicle_landed(void) const {
+        return _RFRN.vehicle_landed;
+    }
+
     // for EKF usage to enable takeoff expected to true
     void set_takeoff_expected();
 
@@ -190,8 +215,8 @@ public:
         return _RFRN.ahrs_trim;
     }
 
-    const Matrix3f &get_rotation_vehicle_body_to_autopilot_body(void) const {
-        return _rotation_vehicle_body_to_autopilot_body;
+    const Quaternion &get_quat_vehicle_body_to_autopilot_body(void) const {
+        return _quat_vehicle_body_to_autopilot_body;
     }
 
     // get the home location. This is const to prevent any changes to
@@ -213,7 +238,7 @@ public:
     }
 
     // log optical flow data
-    void writeOptFlowMeas(const uint8_t rawFlowQuality, const Vector2f &rawFlowRates, const Vector2f &rawGyroRates, const uint32_t msecFlowMeas, const Vector3f &posOffset, float heightOverride);
+    void writeOptFlowMeas(const uint8_t rawFlowQuality, const Vector2f &rawFlowRates, const Vector2f &rawGyroRates, const uint32_t msecFlowMeas, const Vector3f &posOffset, float heightOverride, float altMin);
 
     // log external nav data
     void writeExtNavData(const Vector3f &pos, const Quaternion &quat, float posErr, float angErr, uint32_t timeStamp_ms, uint16_t delay_ms, uint32_t resetTime_ms);
@@ -223,6 +248,9 @@ public:
     void writeWheelOdom(float delAng, float delTime, uint32_t timeStamp_ms, const Vector3f &posOffset, float radius);
     void writeBodyFrameOdom(float quality, const Vector3f &delPos, const Vector3f &delAng, float delTime, uint32_t timeStamp_ms, uint16_t delay_ms, const Vector3f &posOffset);
 
+    // Write terrain altitude (derived from SRTM) in meters above the origin
+    void writeTerrainData(float alt_m);
+
     // Replay support:
     void handle_message(const log_RFRH &msg) {
         _RFRH = msg;
@@ -231,9 +259,17 @@ public:
     }
     void handle_message(const log_RFRN &msg) {
         _RFRN = msg;
-        _home.lat = msg.lat;
-        _home.lng = msg.lng;
-        _home.alt = msg.alt;
+        _home = {
+            msg.lat,
+            msg.lng,
+            msg.alt,
+            Location::AltFrame::ABSOLUTE
+        };
+        // rebuild the trim rotation from the logged trim; it is
+        // otherwise only set in start_frame(), which is not called
+        // when replaying:
+        _quat_vehicle_body_to_autopilot_body.from_euler(msg.ahrs_trim);
+        _quat_vehicle_body_to_autopilot_body = _quat_vehicle_body_to_autopilot_body.inverse();
     }
     void handle_message(const log_RFRF &msg, NavEKF2 &ekf2, NavEKF3 &ekf3);
 
@@ -241,6 +277,9 @@ public:
         _ins.handle_message(msg);
     }
     void handle_message(const log_RISI &msg) {
+        _ins.handle_message(msg);
+    }
+    void handle_message(const log_RISJ &msg) {
         _ins.handle_message(msg);
     }
 
@@ -290,6 +329,11 @@ public:
     void handle_message(const log_RGPJ &msg) {
         _gps.handle_message(msg);
     }
+#if AP_DAL_RGPK_LOGGING_ENABLED
+    void handle_message(const log_RGPK &msg) {
+        _gps.handle_message(msg);
+    }
+#endif
 
     void handle_message(const log_RMGH &msg) {
         _compass.handle_message(msg);
@@ -328,6 +372,7 @@ public:
     void handle_message(const log_RWOH &msg, NavEKF2 &ekf2, NavEKF3 &ekf3);
     void handle_message(const log_RBOH &msg, NavEKF2 &ekf2, NavEKF3 &ekf3);
     void handle_message(const log_RSLL &msg, NavEKF2 &ekf2, NavEKF3 &ekf3);
+    void handle_message(const log_RTER &msg, NavEKF2 &ekf2, NavEKF3 &ekf3);
 
     // map core number for replay
     uint8_t logging_core(uint8_t c) const;
@@ -354,12 +399,13 @@ private:
     struct log_RWOH _RWOH;
     struct log_RBOH _RBOH;
     struct log_RSLL _RSLL;
+    struct log_RTER _RTER;
 
     // cached variables for speed:
     uint32_t _micros;
     uint32_t _millis;
 
-    Matrix3f _rotation_vehicle_body_to_autopilot_body;
+    Quaternion _quat_vehicle_body_to_autopilot_body;
     Location _home;
     uint32_t _last_imu_time_us;
 

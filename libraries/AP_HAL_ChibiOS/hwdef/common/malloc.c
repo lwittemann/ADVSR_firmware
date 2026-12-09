@@ -81,18 +81,13 @@ void malloc_init(void)
 #endif
 
 #if defined(STM32H7)
-    // zero first 1k of ITCM. We leave 1k free to avoid addresses
-    // close to nullptr being valid. Zeroing it here means we can
-    // check for changes which indicate a write to an uninitialised
-    // object.  We start at address 0x1 as writing the first byte
-    // causes a fault
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Warray-bounds"
-#if defined(__GNUC__) &&  __GNUC__ >= 10
-#pragma GCC diagnostic ignored "-Wstringop-overflow"
-#endif
-    memset((void*)0x00000001, 0, 1023);
-#pragma GCC diagnostic pop
+    // zero first 1k of ITCM. We leave 1k free to avoid addresses close to
+    // nullptr being valid. Zeroing it here means we can check for changes
+    // which indicate a write to an uninitialised object.
+    for (int addr=0; addr<1024; addr+=4) {
+        // write using assembly so we don't invoke UB dereferencing nullptr
+        __asm__("\tstr %0, [%1]\n\t" : : "r"(0), "r"(addr));
+    }
 #endif
 
     uint8_t i;
@@ -144,10 +139,14 @@ static void *malloc_flags(size_t size, uint32_t flags)
         size = (size + (DMA_ALIGNMENT-1)) & ~(DMA_ALIGNMENT-1);
     }
 
-    // if no flags are set or this is a DMA request and default heap
-    // is DMA safe then start with default heap
+    // start with default heap if:
+    // - no flags are set, or
+    // - DMA is requested and default heap is DMA safe
+    // - AXI bus is requested and default heap is AXI bus capable(needed when USE_ALT_RAM_MAP places AXI SRAM as region 0)
     if (flags == 0 || (flags == MEM_REGION_FLAG_DMA_OK &&
-                       (memory_regions[0].flags & MEM_REGION_FLAG_DMA_OK))) {
+                       (memory_regions[0].flags & MEM_REGION_FLAG_DMA_OK)) ||
+        (flags == MEM_REGION_FLAG_AXI_BUS &&
+         (memory_regions[0].flags & MEM_REGION_FLAG_AXI_BUS))) {
         p = chHeapAllocAligned(NULL, size, alignment);
         if (p) {
             goto found;
@@ -504,21 +503,6 @@ void memory_flush_all(void)
 }
 
 /*
-  replacement for strdup
- */
-char *strdup(const char *str)
-{
-    const size_t len = strlen(str);
-    char *ret = malloc(len+1);
-    if (!ret) {
-        return NULL;
-    }
-    memcpy(ret, str, len);
-    ret[len] = 0;
-    return ret;
-}
-
-/*
     is valid memory region
  */
 bool is_address_in_memory(void *addr)
@@ -563,29 +547,7 @@ void* get_addr_mem_region_end_addr(void *addr)
     return 0;
 }
 
-/*
-  alloction functions for newlib
- */
-void *__wrap__calloc_r(void *rptr, size_t nmemb, size_t size)
-{
-    (void)rptr;
-    return calloc(nmemb, size);
-}
-
-void *__wrap__malloc_r(void *rptr, size_t size)
-{
-    (void)rptr;
-    // we want consistent zero memory
-    return calloc(1, size);
-}
-
-void __wrap__free_r(void *rptr, void *ptr)
-{
-    (void)rptr;
-    return free(ptr);
-}
-
-#ifdef USE_POSIX
+#if HAL_USE_FATFS
 /*
   allocation functions for FATFS
  */
@@ -615,7 +577,7 @@ void ff_memfree(void* mblock)
 {
     free(mblock);
 }
-#endif // USE_POSIX
+#endif // HAL_USE_FATFS
 
 /*
   return true if a memory region is safe for a DMA operation

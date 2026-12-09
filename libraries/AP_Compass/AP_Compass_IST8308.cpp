@@ -19,7 +19,6 @@
 #if AP_COMPASS_IST8308_ENABLED
 
 #include <stdio.h>
-#include <utility>
 
 #include <AP_HAL/AP_HAL.h>
 #include <AP_HAL/utility/sparse-endian.h>
@@ -81,15 +80,11 @@
 
 extern const AP_HAL::HAL &hal;
 
-AP_Compass_Backend *AP_Compass_IST8308::probe(AP_HAL::OwnPtr<AP_HAL::I2CDevice> dev,
+AP_Compass_Backend *AP_Compass_IST8308::probe(AP_HAL::Device &dev,
                                               bool force_external,
                                               enum Rotation rotation)
 {
-    if (!dev) {
-        return nullptr;
-    }
-
-    AP_Compass_IST8308 *sensor = NEW_NOTHROW AP_Compass_IST8308(std::move(dev), force_external, rotation);
+    AP_Compass_IST8308 *sensor = NEW_NOTHROW AP_Compass_IST8308(dev, force_external, rotation);
     if (!sensor || !sensor->init()) {
         delete sensor;
         return nullptr;
@@ -98,10 +93,10 @@ AP_Compass_Backend *AP_Compass_IST8308::probe(AP_HAL::OwnPtr<AP_HAL::I2CDevice> 
     return sensor;
 }
 
-AP_Compass_IST8308::AP_Compass_IST8308(AP_HAL::OwnPtr<AP_HAL::Device> dev,
+AP_Compass_IST8308::AP_Compass_IST8308(AP_HAL::Device &dev,
                                        bool force_external,
                                        enum Rotation rotation)
-    : _dev(std::move(dev))
+    : _dev(&dev)
     , _rotation(rotation)
     , _force_external(force_external)
 {
@@ -162,18 +157,17 @@ bool AP_Compass_IST8308::init()
 
     //register compass instance
     _dev->set_device_type(DEVTYPE_IST8308);
-    if (!register_compass(_dev->get_bus_id(), _instance)) {
+    if (!register_compass(_dev->get_bus_id())) {
         return false;
     }
-    set_dev_id(_instance, _dev->get_bus_id());
 
     printf("%s found on bus %u id %u address 0x%02x\n", name,
            _dev->bus_num(), unsigned(_dev->get_bus_id()), _dev->get_bus_address());
 
-    set_rotation(_instance, _rotation);
+    set_rotation(_rotation);
 
     if (_force_external) {
-        set_external(_instance, true);
+        set_external(true);
     }
 
     _dev->register_periodic_callback(SAMPLING_PERIOD_USEC,
@@ -215,12 +209,7 @@ void AP_Compass_IST8308::timer()
     /* Resolution: 0.1515 µT/LSB - already convert to milligauss */
     Vector3f field = Vector3f{x * 1.515f, y * 1.515f, z * 1.515f};
 
-    accumulate_sample(field, _instance);
-}
-
-void AP_Compass_IST8308::read()
-{
-    drain_accumulated_samples(_instance);
+    accumulate_sample(field);
 }
 
 #endif  // AP_COMPASS_IST8308_ENABLED

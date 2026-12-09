@@ -1,6 +1,6 @@
 #pragma once
 
-#ifdef HAL_PERIPH_ENABLE_SERIAL_OPTIONS
+#if AP_PERIPH_SERIAL_OPTIONS_ENABLED
 
 #ifndef HAL_UART_NUM_SERIAL_PORTS
 #define HAL_UART_NUM_SERIAL_PORTS AP_HAL::HAL::num_serial
@@ -10,7 +10,7 @@ class SerialOptionsDev {
 public:
     SerialOptionsDev(void);
     static const struct AP_Param::GroupInfo var_info[];
-    AP_Int32 options;
+    AP_UInt32 options;
     AP_Int8 rtscts;
 };
 
@@ -27,4 +27,4 @@ private:
 };
 
 
-#endif // HAL_PERIPH_ENABLE_SERIAL_OPTIONS
+#endif // AP_PERIPH_SERIAL_OPTIONS_ENABLED

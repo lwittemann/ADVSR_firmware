@@ -55,8 +55,9 @@
 #endif
 #include <AP_CheckFirmware/AP_CheckFirmware.h>
 
-// #pragma GCC optimize("O0")
-
+#define FORCE_VERSION_H_INCLUDE
+#include "ap_version.h"
+#undef FORCE_VERSION_H_INCLUDE
 
 // bootloader flash update protocol.
 //
@@ -106,6 +107,7 @@
 #define PROTO_GET_CHIP				0x2c    // read chip version (MCU IDCODE)
 #define PROTO_SET_DELAY				0x2d    // set minimum boot delay
 #define PROTO_GET_CHIP_DES			0x2e    // read chip version In ASCII
+#define PROTO_GET_VERSION			0x2f    // read version
 #define PROTO_BOOT					0x30    // boot the application
 #define PROTO_DEBUG					0x31    // emit debug information - format not defined
 #define PROTO_SET_BAUD				0x33    // baud rate on uart
@@ -154,10 +156,6 @@ volatile unsigned timer[NTIMERS];
 
 #if EXT_FLASH_SIZE_MB
 extern AP_FlashIface_JEDEC ext_flash;
-#endif
-
-#ifndef BOOT_FROM_EXT_FLASH
-#define BOOT_FROM_EXT_FLASH 0
 #endif
 
 /*
@@ -354,7 +352,7 @@ exit:
 static void
 sync_response(void)
 {
-    uint8_t data[] = {
+    static const uint8_t data[] = {
         PROTO_INSYNC,	// "in sync"
         PROTO_OK	// "OK"
     };
@@ -365,7 +363,7 @@ sync_response(void)
 static void
 invalid_response(void)
 {
-    uint8_t data[] = {
+    static const uint8_t data[] = {
         PROTO_INSYNC,	// "in sync"
         PROTO_INVALID	// "invalid command"
     };
@@ -376,7 +374,7 @@ invalid_response(void)
 static void
 failure_response(void)
 {
-    uint8_t data[] = {
+    static const uint8_t data[] = {
         PROTO_INSYNC,	// "in sync"
         PROTO_FAILED	// "command failed"
     };
@@ -399,7 +397,7 @@ wait_for_eoc(unsigned timeout)
 static void
 cout_word(uint32_t val)
 {
-    cout((uint8_t *)&val, 4);
+    cout((uint8_t *)&val, sizeof(uint32_t));
 }
 
 #define TEST_FLASH 0
@@ -494,7 +492,7 @@ bootloader(unsigned timeout)
     }
 
     while (true) {
-        volatile int c;
+        int c;
         int arg;
         static union {
             uint8_t		c[256];
@@ -573,34 +571,31 @@ bootloader(unsigned timeout)
 
             switch (arg) {
             case PROTO_DEVICE_BL_REV: {
-                uint32_t bl_proto_rev = BL_PROTOCOL_VERSION;
-                cout((uint8_t *)&bl_proto_rev, sizeof(bl_proto_rev));
+                cout_word(BL_PROTOCOL_VERSION);
                 break;
             }
 
             case PROTO_DEVICE_BOARD_ID:
-                cout((uint8_t *)&board_info.board_type, sizeof(board_info.board_type));
+                cout_word(board_info.board_type);
                 break;
 
             case PROTO_DEVICE_BOARD_REV:
-                cout((uint8_t *)&board_info.board_rev, sizeof(board_info.board_rev));
+                cout_word(board_info.board_rev);
                 break;
 
             case PROTO_DEVICE_FW_SIZE:
-                cout((uint8_t *)&board_info.fw_size, sizeof(board_info.fw_size));
+                cout_word(board_info.fw_size);
                 break;
 
             case PROTO_DEVICE_VEC_AREA:
                 for (unsigned p = 7; p <= 10; p++) {
-                    uint32_t bytes = flash_func_read_word(p * 4);
-
-                    cout((uint8_t *)&bytes, sizeof(bytes));
+                    cout_word(flash_func_read_word(p * 4));
                 }
 
                 break;
 
             case PROTO_DEVICE_EXTF_SIZE:
-                cout((uint8_t *)&board_info.extf_size, sizeof(board_info.extf_size));
+                cout_word(board_info.extf_size);
                 break;
 
             default:
@@ -946,24 +941,18 @@ bootloader(unsigned timeout)
 
             // compute CRC of the programmed area
             uint32_t sum = 0;
-            uint8_t rembytes = cmd_verify_bytes % 4;
-            for (unsigned p = 0; p < (cmd_verify_bytes-rembytes); p+=4) {
-                uint32_t bytes;
+            uint8_t bytes[1024];
+            for (uint32_t p = 0; p < cmd_verify_bytes; p += sizeof(bytes)) {
+                const uint32_t read_size = MIN(uint32_t(sizeof(bytes)), cmd_verify_bytes-p);
+                ext_flash.read(p+EXT_FLASH_RESERVE_START_KB*1024, bytes, read_size);
 
 #if BOOT_FROM_EXT_FLASH
                 if (p < sizeof(first_words) && first_words[0] != 0xFFFFFFFF) {
-                    bytes = first_words[p/4];
-                } else
-#endif
-                {
-                    ext_flash.read(p+EXT_FLASH_RESERVE_START_KB*1024, (uint8_t *)&bytes, sizeof(bytes));
+                    const uint32_t first_word_bytes = MIN(uint32_t(sizeof(first_words)-p), read_size);
+                    memcpy(bytes, (const uint8_t *)first_words+p, first_word_bytes);
                 }
-                sum = crc32_small(sum, (uint8_t *)&bytes, sizeof(bytes));
-            }
-            if (rembytes) {
-                uint8_t bytes[3];
-                ext_flash.read(EXT_FLASH_RESERVE_START_KB*1024+cmd_verify_bytes-rembytes, bytes, rembytes);
-                sum = crc32_small(sum, bytes, rembytes);
+#endif
+                sum = crc32_small(sum, bytes, read_size);
             }
             cout_word(sum);
             break;
@@ -1046,6 +1035,31 @@ bootloader(unsigned timeout)
             cout(buffer, len);
         }
         break;
+
+        // read the bootloader version (not to be confused with protocol revision)
+        //
+        // command:     GET_VERSION/EOC
+        // reply:     <length:4><buffer...>/INSYNC/OK
+#if HAL_PROGRAM_SIZE_LIMIT_KB > 1024
+        case PROTO_GET_VERSION: {
+            uint8_t buffer[MAX_VERSION_LENGTH];
+
+            // expect EOC
+            if (!wait_for_eoc(2)) {
+                goto cmd_bad;
+            }
+
+            uint32_t len = strlen(GIT_VERSION_EXTENDED);
+            if (len > MAX_VERSION_LENGTH) {
+                len = MAX_VERSION_LENGTH;
+            }
+            memcpy(buffer, GIT_VERSION_EXTENDED, len);
+
+            cout_word(len);
+            cout(buffer, len);
+        }
+        break;
+#endif
 
 #ifdef BOOT_DELAY_ADDRESS
 

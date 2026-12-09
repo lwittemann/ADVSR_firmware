@@ -51,7 +51,7 @@
 #include "GCS_MAVLink_Tracker.h"
 #include "GCS_Tracker.h"
 
-#include "AP_Arming.h"
+#include "AP_Arming_Tracker.h"
 
 #include "mode.h"
 
@@ -156,7 +156,7 @@ private:
 
 #if HAL_LOGGING_ENABLED
     // methods for AP_Vehicle:
-    const AP_Int32 &get_log_bitmask() override { return g.log_bitmask; }
+    const AP_UInt32 &get_log_bitmask() override { return g.log_bitmask; }
     const struct LogStructure *get_log_structures() const override {
         return log_structure;
     }
@@ -177,7 +177,6 @@ private:
 
     // sensors.cpp
     void update_ahrs();
-    void compass_save();
     void update_compass(void);
     void update_GPS(void);
     void handle_battery_failsafe(const char* type_str, const int8_t action);

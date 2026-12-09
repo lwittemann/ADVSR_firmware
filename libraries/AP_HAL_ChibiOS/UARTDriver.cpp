@@ -16,9 +16,7 @@
  */
 #include <AP_HAL/AP_HAL.h>
 
-#define HAL_FORWARD_OTG2_SERIAL_LOCK_KEY 0x23565283UL
-
-#if CONFIG_HAL_BOARD == HAL_BOARD_CHIBIOS && !defined(HAL_NO_UARTDRIVER)
+#if CONFIG_HAL_BOARD == HAL_BOARD_CHIBIOS && AP_HAL_UARTDRIVER_ENABLED
 
 #include <hal.h>
 #include "UARTDriver.h"
@@ -40,6 +38,21 @@ using namespace ChibiOS;
 #ifdef HAL_USB_VENDOR_ID
 // USB has been configured in hwdef.dat
 #define HAVE_USB_SERIAL
+#endif
+
+#ifdef HAVE_USB_SERIAL
+static bool usb_driver_active(SerialUSBDriver *driver)
+{
+#if AP_USB_DEBUG_ENABLED
+    if (driver == &SDU1 && usb_debug_active()) {
+        return usb_debug_configured();
+    }
+    if (driver->config == nullptr) {
+        return false;
+    }
+#endif
+    return driver->config->usbp->state == USB_ACTIVE;
+}
 #endif
 
 #if defined (STM32L4PLUS)
@@ -234,6 +247,11 @@ static int hal_console_vprintf(const char *fmt, va_list arg)
 
 void UARTDriver::_begin(uint32_t b, uint16_t rxS, uint16_t txS)
 {
+#if AP_USB_DEBUG_ENABLED
+    if (sdef.is_usb && sdef.serial == (BaseSequentialStream *)&SDU2) {
+        return; // The debugger owns the second CDC interface.
+    }
+#endif
     if (b == 0 && txS == 0 && rxS == 0 && _tx_initialised && _rx_initialised) {
         // just changing port owner
         _uart_owner_thd = chThdGetSelfX();
@@ -312,6 +330,7 @@ void UARTDriver::_begin(uint32_t b, uint16_t rxS, uint16_t txS)
     }
 
     if (clear_buffers) {
+        _rx_stats_dropped_bytes += _readbuf.available();
         _readbuf.clear();
     }
 
@@ -332,6 +351,12 @@ void UARTDriver::_begin(uint32_t b, uint16_t rxS, uint16_t txS)
     } else {
         rx_dma_enabled = rx_bounce_buf[0] != nullptr && rx_bounce_buf[1] != nullptr;
         tx_dma_enabled = tx_bounce_buf != nullptr;
+    }
+    if (_last_options & OPTION_NODMA_RX) {
+        rx_dma_enabled = false;
+    }
+    if (_last_options & OPTION_NODMA_TX) {
+        tx_dma_enabled = false;
     }
     if (contention_counter > 1000 && _baudrate <= CONTENTION_BAUD_THRESHOLD) {
         // we've previously disabled TX DMA due to contention, don't
@@ -382,6 +407,8 @@ void UARTDriver::_begin(uint32_t b, uint16_t rxS, uint16_t txS)
             }
             _device_initialised = true;
         }
+        // USB has flow control
+        _flow_control = FLOW_CONTROL_ENABLE;
 #endif
     } else {
 #if HAL_USE_SERIAL == TRUE
@@ -493,7 +520,7 @@ void UARTDriver::_begin(uint32_t b, uint16_t rxS, uint16_t txS)
     thread_init();
 
     // setup flow control
-    set_flow_control(_flow_control);
+    _set_flow_control(_flow_control);
 
     if (serial_num == 0 && _tx_initialised) {
 #ifndef HAL_STDOUT_SERIAL
@@ -545,7 +572,7 @@ void UARTDriver::dma_rx_enable(void)
     dmamode |= STM32_DMA_CR_CHSEL(sdef.dma_rx_channel_id);
     dmamode |= STM32_DMA_CR_PL(0);
 #if defined(STM32H7)
-    dmamode |= 1<<20;   // TRBUFF See 2.3.1 in the H743 errata
+    dmamode |= DMA_SxCR_TRBUFF;   // TRBUFF See 2.3.1 in the H743 errata
 #endif
     rx_bounce_idx ^= 1;
     stm32_cacheBufferInvalidate(rx_bounce_buf[rx_bounce_idx], RX_BOUNCE_BUFSIZE);
@@ -617,8 +644,9 @@ __RAMFUNC__ void UARTDriver::rxbuff_full_irq(void* self, uint32_t flags)
         /*
           we have data to copy out
          */
-        uart_drv->_readbuf.write(uart_drv->rx_bounce_buf[bounce_idx], len);
+        const uint32_t written = uart_drv->_readbuf.write(uart_drv->rx_bounce_buf[bounce_idx], len);
         uart_drv->_rx_stats_bytes += len;
+        uart_drv->_rx_stats_dropped_bytes += len - written;
         uart_drv->receive_timestamp_update();
     }
 
@@ -643,8 +671,12 @@ void UARTDriver::_end()
 
     if (sdef.is_usb) {
 #ifdef HAVE_USB_SERIAL
-
-        sduStop((SerialUSBDriver*)sdef.serial);
+#if AP_USB_DEBUG_ENABLED
+        if (!usb_debug_active())
+#endif
+        {
+            sduStop((SerialUSBDriver*)sdef.serial);
+        }
 #endif
     } else {
 #if HAL_USE_SERIAL == TRUE
@@ -660,8 +692,12 @@ void UARTDriver::_flush()
 {
     if (sdef.is_usb) {
 #ifdef HAVE_USB_SERIAL
-
-        sduSOFHookI((SerialUSBDriver*)sdef.serial);
+#if AP_USB_DEBUG_ENABLED
+        if (!usb_debug_active())
+#endif
+        {
+            sduSOFHookI((SerialUSBDriver*)sdef.serial);
+        }
 #endif
     } else {
         chEvtSignal(uart_thread_ctx, EVT_TRANSMIT_DATA_READY);
@@ -710,7 +746,7 @@ uint32_t UARTDriver::_available()
     if (sdef.is_usb) {
 #ifdef HAVE_USB_SERIAL
 
-        if (((SerialUSBDriver*)sdef.serial)->config->usbp->state != USB_ACTIVE) {
+        if (!usb_driver_active((SerialUSBDriver*)sdef.serial)) {
             return 0;
         }
 #endif
@@ -735,6 +771,7 @@ bool UARTDriver::_discard_input()
         return false;
     }
 
+    _rx_stats_dropped_bytes += _readbuf.available();
     _readbuf.clear();
 
     if (!_rts_is_active) {
@@ -901,7 +938,7 @@ void UARTDriver::write_pending_bytes_DMA(uint32_t n)
         dmamode |= STM32_DMA_CR_CHSEL(sdef.dma_tx_channel_id);
         dmamode |= STM32_DMA_CR_PL(0);
 #if defined(STM32H7)
-        dmamode |= 1<<20;   // TRBUFF See 2.3.1 in the H743 errata
+        dmamode |= DMA_SxCR_TRBUFF;   // TRBUFF See 2.3.1 in the H743 errata
 #endif
         dmaStreamSetMode(txdma, dmamode | STM32_DMA_CR_DIR_M2P |
                         STM32_DMA_CR_MINC | STM32_DMA_CR_TCIE);
@@ -981,7 +1018,14 @@ void UARTDriver::write_pending_bytes_NODMA(uint32_t n)
         if (sdef.is_usb) {
             ret = 0;
 #ifdef HAVE_USB_SERIAL
-            ret = chnWriteTimeout((SerialUSBDriver*)sdef.serial, vec[i].data, vec[i].len, TIME_IMMEDIATE);
+#if AP_USB_DEBUG_ENABLED
+            if (sdef.serial == (BaseSequentialStream *)&SDU1 && usb_debug_active()) {
+                ret = usb_debug_gcs_write(vec[i].data, vec[i].len);
+            } else
+#endif
+            {
+                ret = chnWriteTimeout((SerialUSBDriver*)sdef.serial, vec[i].data, vec[i].len, TIME_IMMEDIATE);
+            }
 #endif
         } else {
 #if HAL_USE_SERIAL == TRUE
@@ -1070,7 +1114,7 @@ void UARTDriver::write_pending_bytes(void)
         if (AP_HAL::micros() - _first_write_started_us > 500*1000UL) {
             // it doesn't look like hw flow control is working
             DEV_PRINTF("disabling flow control on serial %u\n", sdef.get_index());
-            set_flow_control(FLOW_CONTROL_DISABLE);
+            _set_flow_control(FLOW_CONTROL_DISABLE);
         }
     }
 }
@@ -1140,8 +1184,9 @@ void UARTDriver::_rx_timer_tick(void)
         if (!enabled) {
             uint8_t len = RX_BOUNCE_BUFSIZE - dmaStreamGetTransactionSize(rxdma);
             if (len != 0) {
-                _readbuf.write(rx_bounce_buf[rx_bounce_idx], len);
+                const uint32_t written = _readbuf.write(rx_bounce_buf[rx_bounce_idx], len);
                 _rx_stats_bytes += len;
+                _rx_stats_dropped_bytes += len - written;
 
                 receive_timestamp_update();
                 if (_rts_is_active) {
@@ -1160,7 +1205,7 @@ void UARTDriver::_rx_timer_tick(void)
     // don't try IO on a disconnected USB port
     if (sdef.is_usb) {
 #ifdef HAVE_USB_SERIAL
-        if (((SerialUSBDriver*)sdef.serial)->config->usbp->state != USB_ACTIVE) {
+        if (!usb_driver_active((SerialUSBDriver*)sdef.serial)) {
             return;
         }
 #endif
@@ -1179,76 +1224,7 @@ void UARTDriver::_rx_timer_tick(void)
     if (_wait.thread_ctx && _readbuf.available() >= _wait.n) {
         chEvtSignal(_wait.thread_ctx, EVT_DATA);
     }
-#if HAL_FORWARD_OTG2_SERIAL
-    if (sdef.get_index() == HAL_FORWARD_OTG2_SERIAL) {
-        fwd_otg2_serial();
-    }
-#endif
 }
-
-// forward data from a serial port to the USB
-// Used for connecting to Secondary Autopilot to communicate over
-// USB, for firmware updates, configuration etc
-#if HAL_FORWARD_OTG2_SERIAL
-void UARTDriver::fwd_otg2_serial()
-{
-    if (lock_read_key == HAL_FORWARD_OTG2_SERIAL_LOCK_KEY &&
-        lock_write_key == HAL_FORWARD_OTG2_SERIAL_LOCK_KEY &&
-        SDU2.config->usbp->state == USB_ACTIVE &&
-        hal.analogin->power_status_flags() & MAV_POWER_STATUS_USB_CONNECTED) {
-        // forward read data to USB
-        if (_readbuf.available() > 0) {
-            ByteBuffer::IoVec vec[2];
-            const auto n_vec = _readbuf.peekiovec(vec, _readbuf.available());
-            for (int i = 0; i < n_vec; i++) {
-                int ret = 0;
-                ret = chnWriteTimeout(&SDU2, vec[i].data, vec[i].len, TIME_IMMEDIATE);
-                if (ret < 0) {
-                    break;
-                }
-                _readbuf.advance(ret);
-                /* We wrote less than we asked for, stop */
-                if ((unsigned)ret != vec[i].len) {
-                    break;
-                }
-            }
-        }
-        {
-            // Do the same for write data
-            WITH_SEMAPHORE(_write_mutex);
-            ByteBuffer::IoVec vec[2];
-            const auto n_vec = _writebuf.reserve(vec, _writebuf.space());
-            for (int i = 0; i < n_vec; i++) {
-                int ret = 0;
-                ret = chnReadTimeout(&SDU2, vec[i].data, vec[i].len, TIME_IMMEDIATE);
-                if (ret < 0) {
-                    break;
-                }
-                _writebuf.commit(ret);
-                /* We read less than we asked for, stop */
-                if ((unsigned)ret != vec[i].len) {
-                    break;
-                }
-            }
-            if (_writebuf.available() > 0) {
-                // we have data to write, so trigger the write thread
-                chEvtSignal(uart_thread_ctx, EVT_TRANSMIT_DATA_READY);
-            }
-        }
-    } else if (hal.analogin->power_status_flags() & MAV_POWER_STATUS_USB_CONNECTED) {
-        // lock the read and write keys
-        lock_port(HAL_FORWARD_OTG2_SERIAL_LOCK_KEY, HAL_FORWARD_OTG2_SERIAL_LOCK_KEY);
-        // flush the write and read buffer
-        _readbuf.clear();
-        _writebuf.clear();
-    } else if (lock_read_key == HAL_FORWARD_OTG2_SERIAL_LOCK_KEY &&
-            lock_write_key == HAL_FORWARD_OTG2_SERIAL_LOCK_KEY) {
-        _readbuf.clear();
-        _writebuf.clear();
-        lock_port(0,0); // unlock the port
-    }
-}
-#endif
 
 // regular serial read
 void UARTDriver::read_bytes_NODMA()
@@ -1262,7 +1238,14 @@ void UARTDriver::read_bytes_NODMA()
         //Do a non-blocking read
         if (sdef.is_usb) {
 #ifdef HAVE_USB_SERIAL
-            ret = chnReadTimeout((SerialUSBDriver*)sdef.serial, vec[i].data, vec[i].len, TIME_IMMEDIATE);
+#if AP_USB_DEBUG_ENABLED
+            if (sdef.serial == (BaseSequentialStream *)&SDU1 && usb_debug_active()) {
+                ret = usb_debug_gcs_read(vec[i].data, vec[i].len);
+            } else
+#endif
+            {
+                ret = chnReadTimeout((SerialUSBDriver*)sdef.serial, vec[i].data, vec[i].len, TIME_IMMEDIATE);
+            }
 #endif
         } else {
 #if HAL_USE_SERIAL == TRUE
@@ -1320,7 +1303,7 @@ void UARTDriver::_tx_timer_tick(void)
     // don't try IO on a disconnected USB port
     if (sdef.is_usb) {
 #ifdef HAVE_USB_SERIAL
-        if (((SerialUSBDriver*)sdef.serial)->config->usbp->state != USB_ACTIVE) {
+        if (!usb_driver_active((SerialUSBDriver*)sdef.serial)) {
             return;
         }
 #endif
@@ -1348,7 +1331,7 @@ void UARTDriver::_tx_timer_tick(void)
 /*
   change flow control mode for port
  */
-void UARTDriver::set_flow_control(enum flow_control flowcontrol)
+void UARTDriver::_set_flow_control(enum flow_control flowcontrol)
 {
     if (sdef.is_usb) {
         // no hw flow control available
@@ -1366,7 +1349,7 @@ void UARTDriver::set_flow_control(enum flow_control flowcontrol)
     case FLOW_CONTROL_DISABLE:
         // force RTS active when flow disabled
         if (arts_line != 0) {
-            palSetLineMode(arts_line, 1);
+            stm32_set_line_mode(arts_line, 1);
             palClearLine(arts_line);
         }
         _rts_is_active = true;
@@ -1389,7 +1372,7 @@ void UARTDriver::set_flow_control(enum flow_control flowcontrol)
     case FLOW_CONTROL_ENABLE:
         // we do RTS in software as STM32 hardware RTS support toggles
         // the pin for every byte which loses a lot of bandwidth
-        palSetLineMode(arts_line, 1);
+        stm32_set_line_mode(arts_line, 1);
         palClearLine(arts_line);
         _rts_is_active = true;
         // enable hardware CTS support, disable RTS support as we do that in software
@@ -1410,7 +1393,7 @@ void UARTDriver::set_flow_control(enum flow_control flowcontrol)
 #if defined(USART_CR3_DEM)
         if (sdef.rts_alternative_function != UINT8_MAX) {
             // Hand over control of RTS pin to the UART driver
-            palSetLineMode(arts_line, PAL_MODE_ALTERNATE(sdef.rts_alternative_function));
+            stm32_set_line_mode(arts_line, PAL_MODE_ALTERNATE(sdef.rts_alternative_function));
 
             // Enable in driver, if not already set
             chSysLock();
@@ -1427,7 +1410,7 @@ void UARTDriver::set_flow_control(enum flow_control flowcontrol)
             // No hardware support for DEM mode or
             // No alternative function, RTS GPIO pin is not a conected to the UART peripheral
             // This is typicaly fine becaues we do software flow control.
-            set_flow_control(FLOW_CONTROL_DISABLE);
+            _set_flow_control(FLOW_CONTROL_DISABLE);
         }
         break;
     }
@@ -1459,6 +1442,12 @@ __RAMFUNC__ void UARTDriver::update_rts_line(void)
 bool UARTDriver::set_unbuffered_writes(bool on)
 {
     unbuffered_writes = on;
+#if AP_USB_DEBUG_ENABLED
+    // The CDC port reserved for the debugger never starts a UART worker.
+    if (uart_thread_ctx == nullptr) {
+        return true;
+    }
+#endif
     chEvtSignal(uart_thread_ctx, EVT_TRANSMIT_UNBUFFERED);
     return true;
 }
@@ -1466,14 +1455,15 @@ bool UARTDriver::set_unbuffered_writes(bool on)
 /*
   setup parity
  */
-void UARTDriver::configure_parity(uint8_t v)
+void UARTDriver::_configure_parity(uint8_t v)
 {
     if (sdef.is_usb) {
         // not possible
         return;
     }
-    UARTDriver::parity = v;
 #if HAL_USE_SERIAL == TRUE
+    WITH_SEMAPHORE(_line_config_sem);
+
     // stop and start to take effect
     sdStop((SerialDriver*)sdef.serial);
 
@@ -1526,18 +1516,25 @@ void UARTDriver::configure_parity(uint8_t v)
     }
 #endif
 #endif // HAL_USE_SERIAL
+
+    // record the parity once the port has it, under the lock, so that a
+    // change that was waiting for the lock and is applied last is also the
+    // one get_parity() reports
+    UARTDriver::parity = v;
 }
 
 /*
   set stop bits
  */
-void UARTDriver::set_stop_bits(int n)
+void UARTDriver::_set_stop_bits(int n)
 {
     if (sdef.is_usb) {
         // not possible
         return;
     }
 #if HAL_USE_SERIAL
+    WITH_SEMAPHORE(_line_config_sem);
+
     // stop and start to take effect
     sdStop((SerialDriver*)sdef.serial);
 
@@ -1552,6 +1549,9 @@ void UARTDriver::set_stop_bits(int n)
         break;
     }
     sercfg.cr2 = _cr2_options;
+    // recorded under the lock, as parity is, so get_stop_bits() matches
+    // the line if another thread changes it at the same time
+    _stop_bits = n;
 
     sdStart((SerialDriver*)sdef.serial, &sercfg);
 #ifndef HAL_UART_NODMA
@@ -1618,13 +1618,18 @@ void UARTDriver::set_pushpull(uint16_t options)
 }
 
 // set optional features, return true on success
-bool UARTDriver::set_options(uint16_t options)
+bool UARTDriver::_set_options(uint16_t options)
 {
     if (sdef.is_usb) {
         // no options allowed on USB
         return (options == 0);
     }
     bool ret = true;
+
+#if HAL_USE_SERIAL == TRUE
+    // held from here so get_options() matches what the port is set to
+    WITH_SEMAPHORE(_line_config_sem);
+#endif
 
     _last_options = options;
 
@@ -1643,7 +1648,7 @@ bool UARTDriver::set_options(uint16_t options)
     acts_line = GPIO::resolve_alt_config(sdef.cts_line, PERIPH_TYPE::OTHER, sdef.instance);
 
     // Check flow control, might have to disable if RTS line is gone
-    set_flow_control(_flow_control);
+    _set_flow_control(_flow_control);
 
 #if defined(STM32F7) || defined(STM32H7) || defined(STM32F3) || defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS)
     // F7 has built-in support for inversion in all uarts
@@ -1729,6 +1734,10 @@ bool UARTDriver::set_options(uint16_t options)
     }
 #endif // STM32xx
 
+    // keep the config used when the port is restarted in step, so a later
+    // parity or stop bit change doesn't bring back the old inversion
+    sercfg.cr2 = _cr2_options;
+
     // both F4 and F7 can do half-duplex
     if (options & OPTION_HDPLEX) {
         cr3 |= USART_CR3_HDSEL;
@@ -1787,13 +1796,14 @@ void UARTDriver::uart_info(ExpandingString &str, StatsTracker &stats, const uint
 {
     const uint32_t tx_bytes = stats.tx.update(_tx_stats_bytes);
     const uint32_t rx_bytes = stats.rx.update(_rx_stats_bytes);
+    const uint32_t rx_dropped_bytes = stats.rx_dropped.update(_rx_stats_dropped_bytes);
 
     if (sdef.is_usb) {
         str.printf("OTG%u  ", unsigned(sdef.instance));
     } else {
         str.printf("UART%u ", unsigned(sdef.instance));
     }
-    str.printf("TX%c=%8u RX%c=%8u TXBD=%6u RXBD=%6u"
+    str.printf("TX%c=%8u RX%c=%8u TXBD=%6u RXBD=%6u RXDRP=%8u"
 #if CH_CFG_USE_EVENTS == TRUE
                 " FE=%lu OE=%lu NE=%lu"
 #endif
@@ -1804,6 +1814,7 @@ void UARTDriver::uart_info(ExpandingString &str, StatsTracker &stats, const uint
                unsigned(rx_bytes),
                unsigned((tx_bytes * 10000) / dt_ms),
                unsigned((rx_bytes * 10000) / dt_ms),
+               unsigned(rx_dropped_bytes),
 #if CH_CFG_USE_EVENTS == TRUE
                _rx_stats_framing_errors,
                _rx_stats_overrun_errors,
@@ -1827,7 +1838,7 @@ bool UARTDriver::set_CTS_pin(bool high)
         // we don't have a CTS pin on this UART
         return false;
     }
-    palSetLineMode(acts_line, 1);
+    stm32_set_line_mode(acts_line, 1);
     palWriteLine(acts_line, high?1:0);
     return true;
 }
@@ -1846,7 +1857,7 @@ bool UARTDriver::set_RTS_pin(bool high)
         // we don't have a RTS pin on this UART
         return false;
     }
-    palSetLineMode(arts_line, 1);
+    stm32_set_line_mode(arts_line, 1);
     palWriteLine(arts_line, high?1:0);
     return true;
 }
@@ -1885,11 +1896,31 @@ void usb_initialise(void)
 void UARTDriver::disable_rxtx(void) const
 {
     if (arx_line) {
-        palSetLineMode(arx_line, PAL_MODE_INPUT);
+        stm32_set_line_mode(arx_line, PAL_MODE_INPUT);
     }
     if (atx_line) {
-        palSetLineMode(atx_line, PAL_MODE_INPUT);
+        stm32_set_line_mode(atx_line, PAL_MODE_INPUT);
     }
 }
 
-#endif //CONFIG_HAL_BOARD == HAL_BOARD_CHIBIOS
+#if AP_USB_DEBUG_ENABLED
+void UARTDriver::usb_debug_lock(bool lock)
+{
+    // ChibiOS mutexes form one LIFO list per thread, across both USB ports.
+    for (uint8_t i = 0; i < ARRAY_SIZE(serial_drivers); i++) {
+        auto *driver = serial_drivers[lock ? i : ARRAY_SIZE(serial_drivers)-1-i];
+        if (driver == nullptr || !driver->sdef.is_usb) {
+            continue;
+        }
+        if (lock) {
+            driver->rx_sem.take_blocking();
+            driver->_write_mutex.take_blocking();
+        } else {
+            driver->_write_mutex.give();
+            driver->rx_sem.give();
+        }
+    }
+}
+#endif // AP_USB_DEBUG_ENABLED
+
+#endif // CONFIG_HAL_BOARD == HAL_BOARD_CHIBIOS && AP_HAL_UARTDRIVER_ENABLED

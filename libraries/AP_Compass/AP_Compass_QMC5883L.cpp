@@ -22,7 +22,6 @@
 #if AP_COMPASS_QMC5883L_ENABLED
 
 #include <stdio.h>
-#include <utility>
 
 #include <AP_HAL/AP_HAL.h>
 #include <AP_HAL/utility/sparse-endian.h>
@@ -57,17 +56,11 @@
 #define QMC5883L_REG_ID 0x0D
 #define QMC5883_ID_VAL 0xFF
 
-extern const AP_HAL::HAL &hal;
-
-AP_Compass_Backend *AP_Compass_QMC5883L::probe(AP_HAL::OwnPtr<AP_HAL::I2CDevice> dev,
+AP_Compass_Backend *AP_Compass_QMC5883L::probe(AP_HAL::Device &dev,
                                                bool force_external,
                                                enum Rotation rotation)
 {
-    if (!dev) {
-        return nullptr;
-    }
-
-    AP_Compass_QMC5883L *sensor = NEW_NOTHROW AP_Compass_QMC5883L(std::move(dev),force_external,rotation);
+    AP_Compass_QMC5883L *sensor = NEW_NOTHROW AP_Compass_QMC5883L(dev, force_external, rotation);
     if (!sensor || !sensor->init()) {
         delete sensor;
         return nullptr;
@@ -76,10 +69,10 @@ AP_Compass_Backend *AP_Compass_QMC5883L::probe(AP_HAL::OwnPtr<AP_HAL::I2CDevice>
     return sensor;
 }
 
-AP_Compass_QMC5883L::AP_Compass_QMC5883L(AP_HAL::OwnPtr<AP_HAL::Device> dev,
+AP_Compass_QMC5883L::AP_Compass_QMC5883L(AP_HAL::Device &dev,
                                          bool force_external,
                                          enum Rotation rotation)
-    : _dev(std::move(dev))
+    : _dev(&dev)
     , _rotation(rotation)
 	, _force_external(force_external)
 {
@@ -117,18 +110,17 @@ bool AP_Compass_QMC5883L::init()
 
     //register compass instance
     _dev->set_device_type(DEVTYPE_QMC5883L);
-    if (!register_compass(_dev->get_bus_id(), _instance)) {
+    if (!register_compass(_dev->get_bus_id())) {
         return false;
     }
-    set_dev_id(_instance, _dev->get_bus_id());
 
     printf("%s found on bus %u id %u address 0x%02x\n", name,
            _dev->bus_num(), unsigned(_dev->get_bus_id()), _dev->get_bus_address());
 
-    set_rotation(_instance, _rotation);
+    set_rotation(_rotation);
 
     if (_force_external) {
-        set_external(_instance, true);
+        set_external(true);
     }
 
     //Enable 100HZ
@@ -193,16 +185,11 @@ void AP_Compass_QMC5883L::timer()
     Vector3f field = Vector3f{x * range_scale , y * range_scale, z * range_scale };
 
     // rotate to the desired orientation
-    if (is_external(_instance)) {
+    if (is_external()) {
         field.rotate(ROTATION_YAW_90);
     }
 
-    accumulate_sample(field, _instance, 20);
-}
-
-void AP_Compass_QMC5883L::read()
-{
-    drain_accumulated_samples(_instance);
+    accumulate_sample(field, 20);
 }
 
 void AP_Compass_QMC5883L::_dump_registers()

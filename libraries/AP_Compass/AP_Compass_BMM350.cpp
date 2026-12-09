@@ -18,8 +18,6 @@
 
 #include <AP_HAL/AP_HAL.h>
 
-#include <utility>
-
 #include <AP_HAL/utility/sparse-endian.h>
 #include <AP_Math/AP_Math.h>
 
@@ -107,14 +105,11 @@
 
 extern const AP_HAL::HAL &hal;
 
-AP_Compass_Backend *AP_Compass_BMM350::probe(AP_HAL::OwnPtr<AP_HAL::Device> dev,
+AP_Compass_Backend *AP_Compass_BMM350::probe(AP_HAL::Device &dev,
                                               bool force_external,
                                               enum Rotation rotation)
 {
-    if (!dev) {
-        return nullptr;
-    }
-    AP_Compass_BMM350 *sensor = NEW_NOTHROW AP_Compass_BMM350(std::move(dev), force_external, rotation);
+    AP_Compass_BMM350 *sensor = NEW_NOTHROW AP_Compass_BMM350(dev, force_external, rotation);
     if (!sensor || !sensor->init()) {
         delete sensor;
         return nullptr;
@@ -123,10 +118,10 @@ AP_Compass_Backend *AP_Compass_BMM350::probe(AP_HAL::OwnPtr<AP_HAL::Device> dev,
     return sensor;
 }
 
-AP_Compass_BMM350::AP_Compass_BMM350(AP_HAL::OwnPtr<AP_HAL::Device> dev,
+AP_Compass_BMM350::AP_Compass_BMM350(AP_HAL::Device &dev,
                                        bool force_external,
                                        enum Rotation rotation)
-    : _dev(std::move(dev))
+    : _dev(&dev)
     , _force_external(force_external)
     , _rotation(rotation)
 {
@@ -406,17 +401,16 @@ bool AP_Compass_BMM350::init()
 
     /* Register the compass instance in the frontend */
     _dev->set_device_type(DEVTYPE_BMM350);
-    if (!register_compass(_dev->get_bus_id(), _compass_instance)) {
+    if (!register_compass(_dev->get_bus_id())) {
         return false;
     }
-    set_dev_id(_compass_instance, _dev->get_bus_id());
 
     // printf("BMM350: Found at address 0x%x as compass %u\n", _dev->get_bus_address(), _compass_instance);
 
-    set_rotation(_compass_instance, _rotation);
+    set_rotation(_rotation);
 
     if (_force_external) {
-        set_external(_compass_instance, true);
+        set_external(true);
     }
     
     // Call timer() at 100Hz
@@ -453,13 +447,7 @@ void AP_Compass_BMM350::timer()
     float magx = (float)magx_raw * BMM350_XY_SCALE;
     float magy = (float)magy_raw * BMM350_XY_SCALE;
     float magz = (float)magz_raw * BMM350_Z_SCALE;
-    float temp = (float)temp_raw * BMM350_TEMP_SCALE;
-
-    if (temp > 0.0f) {
-        temp -= 25.49f;
-    } else if (temp < 0.0f) {
-        temp += 25.49f;
-    }
+    float temp = ((float)temp_raw * BMM350_TEMP_SCALE) - 25.49f;
 
     // Apply compensation
     temp = ((1 + _mag_comp.sensit_coef.temp) * temp) + _mag_comp.offset_coef.temp;
@@ -481,12 +469,7 @@ void AP_Compass_BMM350::timer()
 
     // Store in field vector and convert uT to milligauss
     Vector3f field { cr_ax_comp_x * 10.0f, cr_ax_comp_y * 10.0f, cr_ax_comp_z * 10.0f };
-    accumulate_sample(field, _compass_instance);
-}
-
-void AP_Compass_BMM350::read()
-{
-    drain_accumulated_samples(_compass_instance);
+    accumulate_sample(field);
 }
 
 #endif  // AP_COMPASS_BMM350_ENABLED

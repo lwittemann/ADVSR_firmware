@@ -28,8 +28,19 @@
 // used to pack structures
 #define PACKED __attribute__((__packed__))
 
+#if !defined(CYGWIN_BUILD)
 // used to weaken symbols
 #define WEAK __attribute__((__weak__))
+#else
+// cygwin cannot properly support weak symbols allegedly due to Windows
+// executable format limitations
+// (see https://www.cygwin.com/faq.html#faq.programming.linker ). fortunately
+// we only use weak symbols for tests and some HAL stuff which SITL and
+// therefore cygwin does not need to override. in the event that overriding is
+// attempted the link will fail with a symbol redefinition error hopefully
+// suggesting that an alternate approach is needed.
+#define WEAK
+#endif
 
 // used to mark a function that may be unused in some builds
 #define UNUSED_FUNCTION __attribute__((unused))
@@ -77,8 +88,38 @@
 
 #define NORETURN __attribute__ ((noreturn))
 
-#define ToRad(x) radians(x)	// *pi/180
-#define ToDeg(x) degrees(x)	// *180/pi
+/*
+  are we being built with the address sanitizer?  gcc and clang spell
+  this differently and neither understands the other's form, so the
+  __has_feature test has to be nested - on gcc a flat
+  "defined(__has_feature) && __has_feature(...)" is a syntax error
+  rather than a short circuit
+ */
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define AP_ADDRESS_SANITIZER_ENABLED 1
+#endif  // __has_feature(address_sanitizer)
+#endif  // defined(__has_feature)
+#if defined(__SANITIZE_ADDRESS__)
+#define AP_ADDRESS_SANITIZER_ENABLED 1
+#endif  // defined(__SANITIZE_ADDRESS__)
+#ifndef AP_ADDRESS_SANITIZER_ENABLED
+// we build with -Werror=undef, so this must always have a value
+#define AP_ADDRESS_SANITIZER_ENABLED 0
+#endif  // AP_ADDRESS_SANITIZER_ENABLED
+
+#if AP_ADDRESS_SANITIZER_ENABLED
+#include <sanitizer/lsan_interface.h>
+/*
+  mark one allocation as deliberately kept for the life of the process.
+  Prefer this to a suppression naming the function which made it: a
+  suppression matches every frame of the allocation stack, so it also
+  hides everything else allocated below that function
+ */
+#define LSAN_IGNORE_OBJECT(ptr) __lsan_ignore_object(ptr)
+#else
+#define LSAN_IGNORE_OBJECT(ptr) (void)(ptr)
+#endif  // AP_ADDRESS_SANITIZER_ENABLED
 
 /* Declare and implement const and non-const versions of the array subscript
  * operator. The object is treated as an array of type_ values. */
@@ -161,15 +202,31 @@ template<typename s, size_t t> struct assert_storage_size {
 */
 bool is_bounded_int32(int32_t value, int32_t lower_bound, int32_t upper_bound);
 
-bool hex_to_uint8(uint8_t a, uint8_t &res);  // return the uint8 value of an ascii hex character
+bool WARN_IF_UNUSED hex_char_to_nibble(uint8_t a, uint8_t &res);  // return the uint8 value of an ascii hex character
+
+/*
+  decode two hex characters into a byte.
+  e.g. hex_twochars_to_uint8("3F", res) -> res = 0x3F
+ */
+bool WARN_IF_UNUSED hex_twochars_to_uint8(const char s[2], uint8_t &res);
+
+/*
+  decode num_pairs pairs of hex characters into bytes at out[]
+ */
+bool WARN_IF_UNUSED hex_charpairs_to_uint8s(const char *s, uint8_t num_pairs, uint8_t *out);
+
+/*
+  decode len hex characters into a uint32_t, treating each character
+  as a nibble (most-significant first).
+  e.g. hex_chars_to_uint32("1A2B", 4, out) -> out = 0x1A2B
+ */
+bool WARN_IF_UNUSED hex_chars_to_uint32(const char *s, uint8_t len, uint32_t &out);
 
 /*
   strncpy without the warning for not leaving room for nul termination
  */
 size_t strncpy_noterm(char *dest, const char *src, size_t n);
 
-// return the numeric value of an ascii hex character
-uint8_t char_to_hex(char a);
 
 /*
   Bit manipulation
@@ -192,3 +249,4 @@ template <typename T> void BIT_CLEAR (T& value, uint8_t bitnumber) noexcept {
 #define NEW_NOTHROW new(std::nothrow)
 #endif
 
+void * WEAK mem_realloc(void *ptr, size_t old_size, size_t new_size);

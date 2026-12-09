@@ -30,7 +30,7 @@ bool RC_Channels_Plane::has_valid_input() const
     if (plane.failsafe.throttle_counter != 0) {
         return false;
     }
-    return true;
+    return RC_Channels::has_valid_input();
 }
 
 RC_Channel * RC_Channels_Plane::get_arming_channel(void) const
@@ -44,7 +44,7 @@ void RC_Channel_Plane::do_aux_function_change_mode(const Mode::Number number,
     switch(ch_flag) {
     case AuxSwitchPos::HIGH: {
         // engage mode (if not possible we remain in current flight mode)
-        plane.set_mode_by_number(number, ModeReason::AUX_FUNCTION);
+        IGNORE_RETURN(plane.set_mode_by_number(number, ModeReason::AUX_FUNCTION));
         break;
     }
     default:
@@ -178,8 +178,13 @@ void RC_Channel_Plane::init_aux_function(const RC_Channel::AUX_FUNC ch_option,
 #if AP_QUICKTUNE_ENABLED
     case AUX_FUNC::QUICKTUNE:
 #endif
+#if MODE_AUTOLAND_ENABLED
+    case AUX_FUNC::AUTOLAND:
+#endif
+#if AP_PLANE_SYSTEMID_ENABLED
+    case AUX_FUNC::SYSTEMID:
+#endif
         break;
-
     case AUX_FUNC::SOARING:
 #if HAL_QUADPLANE_ENABLED
     case AUX_FUNC::Q_ASSIST:
@@ -194,6 +199,9 @@ void RC_Channel_Plane::init_aux_function(const RC_Channel::AUX_FUNC ch_option,
 #if AP_ICENGINE_ENABLED
     case AUX_FUNC::ICE_START_STOP:
 #endif
+#if AP_PLANE_CUSTOMCONTROL_ENABLED
+    case AUX_FUNC::CUSTOM_CONTROLLER:
+#endif // AP_PLANE_CUSTOMCONTROL_ENABLED
         run_aux_function(ch_option, ch_flag, AuxFuncTrigger::Source::INIT, ch_in);
         break;
 
@@ -452,6 +460,12 @@ bool RC_Channel_Plane::do_aux_function(const AuxFuncTrigger &trigger)
         }
         break;
 
+#if AP_PLANE_CUSTOMCONTROL_ENABLED
+        case AUX_FUNC::CUSTOM_CONTROLLER:
+            plane.custom_control.set_custom_controller(ch_flag == AuxSwitchPos::HIGH);
+            break;
+#endif // AP_PLANE_CUSTOMCONTROL_ENABLED
+
     case AUX_FUNC::PRECISION_LOITER:
         // handled by lua scripting, just ignore here
         break;
@@ -468,10 +482,27 @@ bool RC_Channel_Plane::do_aux_function(const AuxFuncTrigger &trigger)
         break;
 #endif
 
+#if AP_PLANE_SYSTEMID_ENABLED
+    case AUX_FUNC::SYSTEMID:
+        if (ch_flag == AuxSwitchPos::HIGH) {
+            plane.g2.systemid.start();
+        } else if (ch_flag == AuxSwitchPos::LOW) {
+            plane.g2.systemid.stop();
+        }
+        break;
+#endif
+
 #if AP_ICENGINE_ENABLED
     case AUX_FUNC::ICE_START_STOP:
         plane.g2.ice_control.do_aux_function(trigger);
         break;
+#endif
+
+#if MODE_AUTOLAND_ENABLED
+    case AUX_FUNC::AUTOLAND:
+        do_aux_function_change_mode(Mode::Number::AUTOLAND, ch_flag);
+        break;
+
 #endif
 
     default:

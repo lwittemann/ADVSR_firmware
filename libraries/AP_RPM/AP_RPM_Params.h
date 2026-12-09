@@ -29,11 +29,11 @@ public:
     AP_Float maximum;
     AP_Float minimum;
     AP_Float quality_min;
-    AP_Int32 esc_mask;
+    AP_UInt32 esc_mask;
 #if AP_RPM_ESC_TELEM_OUTBOUND_ENABLED
     AP_Int8  esc_telem_outbound_index;
 #endif
-#if AP_RPM_DRONECAN_ENABLED || defined(HAL_PERIPH_ENABLE_RPM_STREAM)
+#if AP_RPM_DRONECAN_ENABLED || AP_RPM_STREAM_ENABLED
     AP_Int8 dronecan_sensor_id;
 #endif
     static const struct AP_Param::GroupInfo var_info[];

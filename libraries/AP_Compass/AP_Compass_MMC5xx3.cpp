@@ -42,14 +42,11 @@ extern const AP_HAL::HAL &hal;
 
 #define MMC5983_ID 0x30
 
-AP_Compass_Backend *AP_Compass_MMC5XX3::probe(AP_HAL::OwnPtr<AP_HAL::Device> dev,
+AP_Compass_Backend *AP_Compass_MMC5XX3::probe(AP_HAL::Device &dev,
                                               bool force_external,
                                               enum Rotation rotation)
 {
-    if (!dev) {
-        return nullptr;
-    }
-    AP_Compass_MMC5XX3 *sensor = NEW_NOTHROW AP_Compass_MMC5XX3(std::move(dev), force_external, rotation);
+    AP_Compass_MMC5XX3 *sensor = NEW_NOTHROW AP_Compass_MMC5XX3(dev, force_external, rotation);
     if (!sensor || !sensor->init()) {
         delete sensor;
         return nullptr;
@@ -58,10 +55,10 @@ AP_Compass_Backend *AP_Compass_MMC5XX3::probe(AP_HAL::OwnPtr<AP_HAL::Device> dev
     return sensor;
 }
 
-AP_Compass_MMC5XX3::AP_Compass_MMC5XX3(AP_HAL::OwnPtr<AP_HAL::Device> _dev,
+AP_Compass_MMC5XX3::AP_Compass_MMC5XX3(AP_HAL::Device &_dev,
                                        bool _force_external,
                                        enum Rotation _rotation)
-    : dev(std::move(_dev))
+    : dev(&_dev)
     , force_external(_force_external)
     , have_initial_offset(false)
     , rotation(_rotation)
@@ -90,7 +87,7 @@ bool AP_Compass_MMC5XX3::init()
     }
 
     if (whoami != MMC5983_ID) {
-        printf("MMC5983 got unexpected product id: %d, expected: %d\n", whoami, MMC5983_ID);
+        // printf("MMC5983 got unexpected product id: %d, expected: %d\n", whoami, MMC5983_ID);
         // not a MMC5983
         return false;
     }
@@ -109,18 +106,16 @@ bool AP_Compass_MMC5XX3::init()
 
     /* register the compass instance in the frontend */
     dev->set_device_type(DEVTYPE_MMC5983);
-    if (!register_compass(dev->get_bus_id(), compass_instance)) {
+    if (!register_compass(dev->get_bus_id())) {
         return false;
     }
 
-    set_dev_id(compass_instance, dev->get_bus_id());
+    printf("Found a MMC5983 on 0x%x as compass %u\n", unsigned(dev->get_bus_id()), instance);
 
-    printf("Found a MMC5983 on 0x%x as compass %u\n", unsigned(dev->get_bus_id()), compass_instance);
-
-    set_rotation(compass_instance, rotation);
+    set_rotation(rotation);
 
     if (force_external) {
-        set_external(compass_instance, true);
+        set_external(true);
     }
 
     dev->set_retries(1);
@@ -250,7 +245,7 @@ void AP_Compass_MMC5XX3::timer()
             offset = offset * 0.5f + new_offset * 0.5f;
         }
 
-        accumulate_sample(field, compass_instance);
+        accumulate_sample(field);
 
         if (!dev->write_register(REG_CONTROL0, REG_CONTROL0_TMM)) {
             printf("failed to initiate measurement\n");
@@ -288,7 +283,7 @@ void AP_Compass_MMC5XX3::timer()
                        float((data1[4] << 8) + data1[5]) - zero_offset};
         field *= counts_to_milliGauss;
         field -= offset;
-        accumulate_sample(field, compass_instance);
+        accumulate_sample(field);
 
         // we stay in STATE_MEASURE for measure_count_limit cycles
         if (measure_count++ >= measure_count_limit) {
@@ -302,11 +297,6 @@ void AP_Compass_MMC5XX3::timer()
         break;
     }
     }
-}
-
-void AP_Compass_MMC5XX3::read()
-{
-    drain_accumulated_samples(compass_instance);
 }
 
 #endif  // AP_COMPASS_MMC5XX3_ENABLED

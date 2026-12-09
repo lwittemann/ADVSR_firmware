@@ -89,8 +89,8 @@ public:
     void Log_Write_BAT(const uint8_t instance, const uint64_t time_us) const;
     void Log_Write_BCL(const uint8_t instance, const uint64_t time_us) const;
 
-    // set desired MPPT powered state (enabled/disabled)
-    virtual void mppt_set_powered_state(bool power_on) {};
+    // set desired powered state (enabled/disabled)
+    virtual void set_powered_state(bool power_on) {};
 
     // Update an ESC telemetry channel's power information
     void update_esc_telem_outbound();
@@ -101,12 +101,16 @@ public:
 
     // check if a option is set
     bool option_is_set(const AP_BattMonitor_Params::Options option) const {
-        return (uint16_t(_params._options.get()) & uint16_t(option)) != 0;
+        return (_params._options & uint32_t(option)) != 0;
     }
     
 #if AP_BATTERY_SCRIPTING_ENABLED
     virtual bool handle_scripting(const BattMonitorScript_State &battmon_state) { return false; }
 #endif
+
+    // set battery BMS sleep timeout in seconds
+    // set to zero to disable sleep
+    virtual void set_sleep_timeout(uint16_t timeout_sec) {}
 
 protected:
     AP_BattMonitor                      &_mon;      // reference to front-end
@@ -133,6 +137,7 @@ struct BattMonitorScript_State {
     bool healthy; // True if communicating properly
     uint8_t cell_count; // Number of valid cells in state
     uint8_t capacity_remaining_pct=UINT8_MAX; // Remaining battery capacity in percent, 255 for invalid
+    uint8_t state_of_health_pct=UINT8_MAX; // Remaining battery health in percent, 255 for invalid
     uint16_t cell_voltages[32]; // allow script to have up to 32 cells, will be limited internally
     uint16_t cycle_count=UINT16_MAX; // Battery cycle count, 65535 for unavailable
     /*

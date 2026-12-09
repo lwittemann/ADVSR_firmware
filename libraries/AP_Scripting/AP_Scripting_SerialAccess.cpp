@@ -7,7 +7,7 @@
 #include "AP_Scripting.h"
 #include "AP_Scripting_SerialAccess.h"
 
-#if AP_SCRIPTING_ENABLED
+#if AP_SCRIPTING_LUA_ENABLED
 
 #if AP_SCRIPTING_SERIALDEVICE_ENABLED
 #define check_is_device_port() (is_device_port)
@@ -21,6 +21,31 @@ void AP_Scripting_SerialAccess::begin(uint32_t baud)
 {
     if (!check_is_device_port()) {
         stream->begin(baud);
+    }
+}
+
+void AP_Scripting_SerialAccess::begin()
+{
+    if (!check_is_device_port()) {
+        stream->begin(stream->get_baud_rate());
+    }
+}
+
+void AP_Scripting_SerialAccess::configure_parity(uint8_t parity) {
+    if (!check_is_device_port()) {
+        stream->configure_parity(parity);
+    }
+}
+
+void AP_Scripting_SerialAccess::set_stop_bits(uint8_t stop_bits) {
+    if (!check_is_device_port()) {
+        stream->set_stop_bits(stop_bits);
+    }
+}
+
+void AP_Scripting_SerialAccess::set_unbuffered_writes(bool on) {
+    if (!check_is_device_port()) {
+        stream->set_unbuffered_writes(on);
     }
 }
 
@@ -69,4 +94,4 @@ void AP_Scripting_SerialAccess::set_flow_control(enum AP_HAL::UARTDriver::flow_c
     }
 }
 
-#endif // AP_SCRIPTING_ENABLED
+#endif // AP_SCRIPTING_LUA_ENABLED

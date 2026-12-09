@@ -16,9 +16,11 @@
   simulator connector for Scrimmage simulator
 */
 
-#include "SIM_Scrimmage.h"
+#include "SIM_config.h"
 
-#if HAL_SIM_SCRIMMAGE_ENABLED
+#if AP_SIM_SCRIMMAGE_ENABLED
+
+#include "SIM_Scrimmage.h"
 
 #include <stdio.h>
 #include <inttypes.h>
@@ -99,11 +101,16 @@ void Scrimmage::recv_fdm(const struct sitl_input &input)
 
     velocity_ef = Vector3f(pkt.speedN, pkt.speedE, pkt.speedD);
 
-    location.lat = pkt.latitude * 1.0e7;
-    location.lng = pkt.longitude * 1.0e7;
-    location.alt = pkt.altitude * 1.0e2;
-    position.z = (home.alt - location.alt) * 1.0e-2;
-
+    location = {
+        int32_t(pkt.latitude * 1.0e7),
+        int32_t(pkt.longitude * 1.0e7),
+        int32_t(pkt.altitude * 1.0e2),
+        Location::AltFrame::ABSOLUTE
+    };
+    ftype height_above_home;
+    if (home.get_height_above(location, height_above_home)) {
+        position.z = height_above_home;
+    }
 
     // velocity relative to air mass, in earth frame TODO
     velocity_air_ef = velocity_ef - wind_ef;
@@ -113,6 +120,7 @@ void Scrimmage::recv_fdm(const struct sitl_input &input)
 
     battery_voltage = 0;
     battery_current = 0;
+    battery_temperature_degC = 0;
     rpm[0] = 0;
     rpm[1] = 0;
 
@@ -132,4 +140,4 @@ void Scrimmage::update(const struct sitl_input &input)
 
 } // namespace SITL
 
-#endif
+#endif  // AP_SIM_SCRIMMAGE_ENABLED

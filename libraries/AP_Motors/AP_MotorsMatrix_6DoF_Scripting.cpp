@@ -13,9 +13,9 @@
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <AP_Scripting/AP_Scripting_config.h>
+#include "AP_Motors_config.h"
 
-#if AP_SCRIPTING_ENABLED
+#if AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED
 
 #include <AP_HAL/AP_HAL.h>
 #include "AP_MotorsMatrix_6DoF_Scripting.h"
@@ -161,9 +161,7 @@ void AP_MotorsMatrix_6DoF_Scripting::output_armed_stabilizing()
 
     // set limit flags if output is being scaled
     if (rpy_ratio < 1) {
-        limit.roll = true;
-        limit.pitch = true;
-        limit.yaw = true;
+        limit.set_rpy(true);
     }
 
     // scale back rotations evenly so it will all fit
@@ -261,7 +259,7 @@ void AP_MotorsMatrix_6DoF_Scripting::add_motor(int8_t motor_num, float roll_fact
         _test_order[motor_num] = testing_order;
 
         // ensure valid motor number is provided
-        SRV_Channel::Aux_servo_function_t function = SRV_Channels::get_motor_function(motor_num);
+        SRV_Channel::Function function = SRV_Channels::get_motor_function(motor_num);
         SRV_Channels::set_aux_channel_default(function, motor_num);
 
         uint8_t chan;
@@ -326,4 +324,4 @@ bool AP_MotorsMatrix_6DoF_Scripting::init(uint8_t expected_num_motors) {
 // singleton instance
 AP_MotorsMatrix_6DoF_Scripting *AP_MotorsMatrix_6DoF_Scripting::_singleton;
 
-#endif // AP_SCRIPTING_ENABLED
+#endif  // AP_MOTORS_FRAME_6DOF_SCRIPTING_ENABLED

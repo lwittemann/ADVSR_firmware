@@ -22,6 +22,7 @@
 #include <AP_Param/AP_Param.h>
 #include <AP_Vehicle/AP_FixedWing.h>
 #include <Filter/AverageFilter.h>
+#include <Filter/LowPassFilter.h>
 
 class AP_Landing;
 class AP_TECS {
@@ -49,7 +50,6 @@ public:
                                int32_t EAS_dem_cm,
                                enum AP_FixedWing::FlightStage flight_stage,
                                float distance_beyond_land_wp,
-                               int32_t ptchMinCO_cd,
                                int16_t throttle_nudge,
                                float hgt_afe,
                                float load_factor,
@@ -129,8 +129,9 @@ public:
     }
 
     // set minimum throttle override, [-1, -1] range
-    // it is applicable for one control cycle only
-    void set_throttle_min(const float thr_min);
+    // if reset_output is true the output slew limiter will also be reset to respect the lower limit
+    // its decay is controlled by TECS_THR_ERATE
+    void set_throttle_min(const float thr_min, bool reset_output = false);
 
     // set maximum throttle override, [0, -1] range
     // it is applicable for one control cycle only
@@ -139,6 +140,9 @@ public:
     // set minimum pitch override, in degrees.
     // it is applicable for one control cycle only
     void set_pitch_min(const float pitch_min);
+
+    // true if set_pitch_min() was called for the next control cycle
+    bool pitch_min_is_set() const { return _PITCHminf_ext_set; }
 
     // set maximum pitch override, in degrees.
     // it is applicable for one control cycle only
@@ -156,6 +160,9 @@ public:
 
     // Apply an altitude offset, to compensate for changes in home alt.
     void offset_altitude(const float alt_offset);
+
+    // Return true if airspeed should be used
+    bool use_airspeed() const;
 
     // this supports the TECS_* user settable parameters
     static const struct AP_Param::GroupInfo var_info[];
@@ -206,18 +213,23 @@ private:
     AP_Int8  _pitch_min;
     AP_Int8  _land_pitch_max;
     AP_Float _maxSinkRate_approach;
-    AP_Int32 _options;
+    AP_UInt32 _options;
     AP_Float _flare_holdoff_hgt;
     AP_Float _hgt_dem_tconst;
 
-    enum {
-        OPTION_GLIDER_ONLY=(1<<0),
-        OPTION_DESCENT_SPEEDUP=(1<<1)
+    enum class Option {
+        GLIDER_ONLY     = (1<<0),
+        DESCENT_SPEEDUP = (1<<1)
     };
+
+    bool option_is_set(const Option option) const {
+        return (_options.get() & int32_t(option)) != 0;
+    }
 
     AP_Float _pitch_ff_v0;
     AP_Float _pitch_ff_k;
     AP_Float _accel_gf;
+    AP_Int8 _thr_min_pct_ext_rate_lim;
 
     // current height estimate (above field elevation)
     float _height;
@@ -286,7 +298,7 @@ private:
     float _hgt_dem_in;          // height demand input from autopilot after unachievable climb or descent limiting (m)
     float _hgt_dem_in_prev;     // previous value of _hgt_dem_in (m)
     float _hgt_dem_lpf;         // height demand after application of low pass filtering (m)
-    float _flare_hgt_dem_adj;   // height rate demand duirng flare adjusted for height tracking offset at flare entry (m)
+    float _flare_hgt_dem_adj;   // height rate demand during flare adjusted for height tracking offset at flare entry (m)
     float _flare_hgt_dem_ideal; // height we want to fly at during flare (m)
     float _hgt_dem;             // height demand sent to control loops (m)
     float _hgt_dem_prev;        // _hgt_dem from previous frame (m)
@@ -370,6 +382,8 @@ private:
     // Maximum and minimum pitch limits, set externally, typically by the takeoff logic.
     float _PITCHmaxf_ext = 90.0f;
     float _PITCHminf_ext = -90.0f;
+    // True when set_pitch_min() was called since the last update of the pitch limits.
+    bool _PITCHminf_ext_set;
 
     // Maximum and minimum floating point pitch limits
     float _PITCHmaxf;
@@ -395,7 +409,7 @@ private:
 
     // variables used for precision landing pitch control
     float _hgt_at_start_of_flare;
-    float _hgt_rate_at_flare_entry;
+    float _hgt_rate_dem_at_flare_entry;
     float _hgt_afe;
     float _pitch_min_at_flare_entry;
 
@@ -501,5 +515,5 @@ private:
     void _update_throttle_limits();
 
     // Update the allowable pitch range.
-    void _update_pitch_limits(const int32_t ptchMinCO_cd);
+    void _update_pitch_limits();
 };

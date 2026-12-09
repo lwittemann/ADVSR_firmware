@@ -16,12 +16,12 @@ int8_t RC_Channels_Copter::flight_mode_channel_number() const
 
 void RC_Channel_Copter::mode_switch_changed(modeswitch_pos_t new_pos)
 {
-    if (new_pos < 0 || (uint8_t)new_pos > copter.num_flight_modes) {
+    if (new_pos < 0 || (uint8_t)new_pos >= ARRAY_SIZE(copter.g.flight_modes)) {
         // should not have been called
         return;
     }
 
-    if (!copter.set_mode((Mode::Number)copter.flight_modes[new_pos].get(), ModeReason::RC_COMMAND)) {
+    if (!copter.set_mode((Mode::Number)copter.g.flight_modes[new_pos].get(), ModeReason::RC_COMMAND)) {
         return;
     }
 
@@ -50,7 +50,7 @@ bool RC_Channels_Copter::has_valid_input() const
     if (copter.failsafe.radio_counter != 0) {
         return false;
     }
-    return true;
+    return RC_Channels::has_valid_input();
 }
 
 // returns true if throttle arming checks should be run
@@ -94,7 +94,9 @@ void RC_Channel_Copter::init_aux_function(const AUX_FUNC ch_option, const AuxSwi
     case AUX_FUNC::RESETTOARMEDYAW:
     case AUX_FUNC::RTL:
     case AUX_FUNC::SAVE_TRIM:
+#if MODE_AUTO_ENABLED
     case AUX_FUNC::SAVE_WP:
+#endif  // MODE_AUTO_ENABLED
     case AUX_FUNC::SMART_RTL:
     case AUX_FUNC::STABILIZE:
     case AUX_FUNC::THROW:
@@ -108,12 +110,17 @@ void RC_Channel_Copter::init_aux_function(const AUX_FUNC ch_option, const AuxSwi
     case AUX_FUNC::ZIGZAG_Auto:
     case AUX_FUNC::ZIGZAG_SaveWP:
     case AUX_FUNC::ACRO:
+#if MODE_AUTO_ENABLED
     case AUX_FUNC::AUTO_RTL:
+#endif  // MODE_AUTO_ENABLED
     case AUX_FUNC::TURTLE:
     case AUX_FUNC::SIMPLE_HEADING_RESET:
     case AUX_FUNC::ARMDISARM_AIRMODE:
     case AUX_FUNC::TURBINE_START:
     case AUX_FUNC::FLIGHTMODE_PAUSE:
+#if AP_COPTER_AHRS_AUTO_TRIM_ENABLED
+    case AUX_FUNC::AHRS_AUTO_TRIM:
+#endif
         break;
     case AUX_FUNC::ACRO_TRAINER:
     case AUX_FUNC::ATTCON_ACCEL_LIM:
@@ -139,9 +146,12 @@ void RC_Channel_Copter::init_aux_function(const AUX_FUNC ch_option, const AuxSwi
     case AUX_FUNC::FORCEFLYING:
     case AUX_FUNC::CUSTOM_CONTROLLER:
     case AUX_FUNC::WEATHER_VANE_ENABLE:
+#if AP_RC_TRANSMITTER_TUNING_ENABLED
     case AUX_FUNC::TRANSMITTER_TUNING:
+    case AUX_FUNC::TRANSMITTER_TUNING2:
         run_aux_function(ch_option, ch_flag, AuxFuncTrigger::Source::INIT, ch_in);
         break;
+#endif  // AP_RC_TRANSMITTER_TUNING_ENABLED
     default:
         RC_Channel::init_aux_function(ch_option, ch_flag);
         break;
@@ -176,9 +186,12 @@ bool RC_Channel_Copter::do_aux_function(const AuxFuncTrigger &trigger)
 
     switch(ch_option) {
         case AUX_FUNC::FLIP:
-            // flip if switch is on, positive throttle and we're actually flying
             if (ch_flag == AuxSwitchPos::HIGH) {
                 copter.set_mode(Mode::Number::FLIP, ModeReason::AUX_FUNCTION);
+            } else {
+#if MODE_FLIP_ENABLED
+                copter.mode_flip.abandon_flip();
+#endif
             }
             break;
 
@@ -213,7 +226,7 @@ bool RC_Channel_Copter::do_aux_function(const AuxFuncTrigger &trigger)
             if ((ch_flag == AuxSwitchPos::HIGH) &&
                 (copter.flightmode->allows_save_trim()) &&
                 (copter.channel_throttle->get_control_in() == 0)) {
-                copter.save_trim();
+                copter.ahrs_trimming.save_trim();
             }
             break;
 
@@ -228,7 +241,7 @@ bool RC_Channel_Copter::do_aux_function(const AuxFuncTrigger &trigger)
                 }
 
                 // do not allow saving the first waypoint with zero throttle
-                if ((copter.mode_auto.mission.num_commands() == 0) && (copter.channel_throttle->get_control_in() == 0)) {
+                if (!copter.mode_auto.mission.present() && (copter.channel_throttle->get_control_in() == 0)) {
                     break;
                 }
 
@@ -236,7 +249,7 @@ bool RC_Channel_Copter::do_aux_function(const AuxFuncTrigger &trigger)
                 AP_Mission::Mission_Command cmd  = {};
 
                 // if the mission is empty save a takeoff command
-                if (copter.mode_auto.mission.num_commands() == 0) {
+                if (!copter.mode_auto.mission.present()) {
                     // set our location ID to 16, MAV_CMD_NAV_WAYPOINT
                     cmd.id = MAV_CMD_NAV_TAKEOFF;
                     cmd.content.location.alt = MAX(copter.current_loc.alt,100);
@@ -518,9 +531,11 @@ bool RC_Channel_Copter::do_aux_function(const AuxFuncTrigger &trigger)
             break;
 #endif
 
+#if MODE_ALTHOLD_ENABLED
         case AUX_FUNC::ALTHOLD:
             do_aux_function_change_mode(Mode::Number::ALT_HOLD, ch_flag);
             break;
+#endif
 
 #if MODE_ACRO_ENABLED
         case AUX_FUNC::ACRO:
@@ -631,6 +646,12 @@ bool RC_Channel_Copter::do_aux_function(const AuxFuncTrigger &trigger)
             break;
 #endif
 
+#if AP_COPTER_AHRS_AUTO_TRIM_ENABLED
+        case AUX_FUNC::AHRS_AUTO_TRIM:
+            copter.g2.rc_channels.do_aux_function_ahrs_auto_trim(ch_flag);
+            break;
+#endif  // AP_COPTER_AHRS_AUTO_TRIM_ENABLED
+
         case AUX_FUNC::SIMPLE_HEADING_RESET:
             if (ch_flag == AuxSwitchPos::HIGH) {
                 copter.init_simple_bearing();
@@ -666,9 +687,12 @@ bool RC_Channel_Copter::do_aux_function(const AuxFuncTrigger &trigger)
         break;
     }
 #endif
+#if AP_RC_TRANSMITTER_TUNING_ENABLED
     case AUX_FUNC::TRANSMITTER_TUNING:
+    case AUX_FUNC::TRANSMITTER_TUNING2:
         // do nothing, used in tuning.cpp for transmitter based tuning
         break;
+#endif  // AP_RC_TRANSMITTER_TUNING_ENABLED
 
     default:
         return RC_Channel::do_aux_function(trigger);
@@ -707,67 +731,103 @@ void RC_Channel_Copter::do_aux_function_change_force_flying(const AuxSwitchPos c
 }
 
 // save_trim - adds roll and pitch trims from the radio to ahrs
-void Copter::save_trim()
+void Copter::AHRSTrimming::save_trim()
 {
+    float roll_trim_rad = 0.0;
+    float pitch_trim_rad = 0.0;
+
+#if AP_COPTER_AHRS_AUTO_TRIM_ENABLED
+    if (running) {
+        running = false;
+    } else {
+#endif
+
+    // get roll and pitch trim adjustment
+    copter.flightmode->get_pilot_desired_lean_angles_rad(roll_trim_rad, pitch_trim_rad, copter.attitude_control->lean_angle_max_rad(), copter.attitude_control->get_althold_lean_angle_max_rad());
+
+#if AP_COPTER_AHRS_AUTO_TRIM_ENABLED
+    }
+#endif
+
     // save roll and pitch trim
-    float roll_trim = ToRad((float)channel_roll->get_control_in()*0.01f);
-    float pitch_trim = ToRad((float)channel_pitch->get_control_in()*0.01f);
-    ahrs.add_trim(roll_trim, pitch_trim);
+    AP::ahrs().add_trim(roll_trim_rad, pitch_trim_rad);
     LOGGER_WRITE_EVENT(LogEvent::SAVE_TRIM);
-    gcs().send_text(MAV_SEVERITY_INFO, "Trim saved");
+    copter.gcs().send_text(MAV_SEVERITY_INFO, "Trim saved");
 }
 
-// auto_trim - slightly adjusts the ahrs.roll_trim and ahrs.pitch_trim towards the current stick positions
-// meant to be called continuously while the pilot attempts to keep the copter level
-void Copter::auto_trim_cancel()
+#if AP_COPTER_AHRS_AUTO_TRIM_ENABLED
+
+void Copter::AHRSTrimming::auto_start()
 {
-    auto_trim_counter = 0;
-    AP_Notify::flags.save_trim = false;
-    gcs().send_text(MAV_SEVERITY_INFO, "AutoTrim cancelled");
+    if (!copter.flightmode->allows_auto_trim()) {
+        copter.gcs().send_text(MAV_SEVERITY_INFO, "AutoTrim not allowed in this mode");
+        return;
+    }
+    copter.gcs().send_text(MAV_SEVERITY_INFO, "AutoTrim running");
+    // flash the leds
+    AP_Notify::flags.save_trim = true;
+    running = true;
 }
 
-void Copter::auto_trim()
+void Copter::AHRSTrimming::auto_stop()
 {
-    if (auto_trim_counter > 0) {
-        if (copter.flightmode != &copter.mode_stabilize ||
-            !copter.motors->armed()) {
-            auto_trim_cancel();
-            return;
-        }
-
-        // flash the leds
-        AP_Notify::flags.save_trim = true;
-
-        if (!auto_trim_started) {
-            if (ap.land_complete) {
-                // haven't taken off yet
-                return;
-            }
-            auto_trim_started = true;
-        }
-
-        if (ap.land_complete) {
-            // landed again.
-            auto_trim_cancel();
-            return;
-        }
-
-        auto_trim_counter--;
-
-        // calculate roll trim adjustment
-        float roll_trim_adjustment = ToRad((float)channel_roll->get_control_in() / 4000.0f);
-
-        // calculate pitch trim adjustment
-        float pitch_trim_adjustment = ToRad((float)channel_pitch->get_control_in() / 4000.0f);
-
-        // add trim to ahrs object
-        // save to eeprom on last iteration
-        ahrs.add_trim(roll_trim_adjustment, pitch_trim_adjustment, (auto_trim_counter == 0));
-
-        // on last iteration restore leds and accel gains to normal
-        if (auto_trim_counter == 0) {
-            AP_Notify::flags.save_trim = false;
-            gcs().send_text(MAV_SEVERITY_INFO, "AutoTrim: Trims saved");
-        }
+    if (running) {
+        AP_Notify::flags.save_trim = false;
+        save_trim();
     }
 }
+
+// start/stop ahrs auto trim
+void RC_Channels_Copter::do_aux_function_ahrs_auto_trim(const RC_Channel::AuxSwitchPos ch_flag)
+{
+    switch (ch_flag) {
+    case RC_Channel::AuxSwitchPos::HIGH:
+        copter.ahrs_trimming.auto_start();
+        break;
+    case RC_Channel::AuxSwitchPos::MIDDLE:
+        break;
+    case RC_Channel::AuxSwitchPos::LOW:
+        copter.ahrs_trimming.auto_stop();
+        break;
+    }
+}
+
+void Copter::AHRSTrimming::auto_cancel()
+{
+    running = false;
+    AP_Notify::flags.save_trim = false;
+    copter.gcs().send_text(MAV_SEVERITY_INFO, "AutoTrim cancelled");
+    // restore original trims
+}
+
+// auto_run - slightly adjusts the ahrs.roll_trim and ahrs.pitch_trim towards the current stick positions
+// meant to be called continuously while the pilot attempts to keep the copter level
+void Copter::AHRSTrimming::auto_run()
+{
+    if (!running) {
+        return;
+    }
+
+    // only trim in certain modes:
+    if (!copter.flightmode->allows_auto_trim()) {
+        auto_cancel();
+        return;
+    }
+
+    // must be started and stopped mid-air:
+    if (copter.ap.land_complete_maybe) {
+        copter.gcs().send_text(MAV_SEVERITY_WARNING,"Must be flying to use AUTOTRIM");
+        auto_cancel();
+        return;
+    }
+    // calculate roll trim adjustment, divisor set subjectively to give same "feel" as previous RC input method
+    float roll_trim_adjustment_rad = copter.attitude_control->get_att_target_euler_rad().x / 20.0f;
+
+    // calculate pitch trim adjustment, divisor set subjectively to give same "feel" as previous RC input method
+    float pitch_trim_adjustment_rad = copter.attitude_control->get_att_target_euler_rad().y / 20.0f;
+
+    // add trim to ahrs object, but do not save to permanent storage:
+    AP::ahrs().add_trim(roll_trim_adjustment_rad, pitch_trim_adjustment_rad, false);
+}
+
+#endif  // AP_COPTER_AHRS_AUTO_TRIM_ENABLED

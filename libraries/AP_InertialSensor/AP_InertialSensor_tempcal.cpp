@@ -307,6 +307,16 @@ void AP_InertialSensor_TCal::Learn::add_sample(const Vector3f &sample, float tem
 
     const float tdiff = T - TEMP_REFERENCE;
 #if HAL_LOGGING_ENABLED
+    // @LoggerMessage: TCLR
+    // @Description: Temperature Calibration Information
+    // @Field: TimeUS: Time since system startup
+    // @Field: I: temperature calibration instance number
+    // @Field: SType: sensor type (0==accel, 1==gyro)
+    // @Field: Temp: current temperature
+    // @Field: X: x-axis sample sum
+    // @Field: Y: y-axis sample sum
+    // @Field: Z: z-axis sample sum
+    // @Field: NSamp: sample count
     AP::logger().Write("TCLR", "TimeUS,I,SType,Temp,X,Y,Z,NSamp",
                        "s#------",
                        "F000000-",
@@ -496,7 +506,7 @@ void AP_InertialSensor_TCal::get_persistent_params(ExpandingString &str) const
 void AP_InertialSensor::get_persistent_params(ExpandingString &str) const
 {
     bool save_options = false;
-    if (uint32_t(tcal_options.get()) & uint32_t(TCalOptions::PERSIST_ACCEL_CAL)) {
+    if (tcal_options & uint32_t(TCalOptions::PERSIST_ACCEL_CAL)) {
         save_options = true;
         for (uint8_t i=0; i<(INS_MAX_INSTANCES-INS_AUX_INSTANCES); i++) {
             const uint8_t imu = i+1;
@@ -531,7 +541,7 @@ void AP_InertialSensor::get_persistent_params(ExpandingString &str) const
         }
 #endif
     }
-    if (uint32_t(tcal_options.get()) & uint32_t(TCalOptions::PERSIST_TEMP_CAL)) {
+    if (tcal_options & uint32_t(TCalOptions::PERSIST_TEMP_CAL)) {
         for (auto &tc : tcal_old_param) {
             tc.get_persistent_params(str);
         }

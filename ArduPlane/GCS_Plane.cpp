@@ -1,11 +1,6 @@
 #include "GCS_Plane.h"
 #include "Plane.h"
 
-uint8_t GCS_Plane::sysid_this_mav() const
-{
-    return plane.g.sysid_this_mav;
-}
-
 void GCS_Plane::update_vehicle_sensor_status_flags(void)
 {
     // reverse thrust
@@ -52,6 +47,7 @@ void GCS_Plane::update_vehicle_sensor_status_flags(void)
 #endif  // HAL_QUADPLANE_ENABLED
     case Mode::Number::FLY_BY_WIRE_B:
     case Mode::Number::CRUISE:
+    case Mode::Number::GLIDE:
         rate_controlled = true;
         attitude_stabilized = true;
         break;
@@ -121,7 +117,7 @@ void GCS_Plane::update_vehicle_sensor_status_flags(void)
     const RangeFinder *rangefinder = RangeFinder::get_singleton();
     if (rangefinder && rangefinder->has_orientation(plane.rangefinder_orientation())) {
         control_sensors_present |= MAV_SYS_STATUS_SENSOR_LASER_POSITION;
-        if (plane.g.rangefinder_landing) {
+        if (plane.g.rangefinder_landing != 0) {
             control_sensors_enabled |= MAV_SYS_STATUS_SENSOR_LASER_POSITION;
         }
         if (rangefinder->has_data_orient(plane.rangefinder_orientation())) {

@@ -1,5 +1,7 @@
 #include "Copter.h"
 
+#if AP_ADSB_AVOIDANCE_ENABLED
+
 /*
  * control_avoid.cpp - init and run calls for AP_Avoidance's AVOID flight mode
  *
@@ -16,15 +18,15 @@ bool ModeAvoidADSB::init(const bool ignore_checks)
     return ModeGuided::init(ignore_checks);
 }
 
-bool ModeAvoidADSB::set_velocity(const Vector3f& velocity_neu)
+bool ModeAvoidADSB::set_velocity_NEU_ms(const Vector3f& velocity_neu_ms)
 {
     // check flight mode
     if (copter.flightmode->mode_number() != Mode::Number::AVOID_ADSB) {
         return false;
     }
 
-    // re-use guided mode's velocity controller
-    ModeGuided::set_velocity(velocity_neu);
+    // re-use guided mode's velocity controller, which takes NED (down-positive) velocities
+    ModeGuided::set_vel_NED_ms(Vector3f{velocity_neu_ms.x, velocity_neu_ms.y, -velocity_neu_ms.z});
     return true;
 }
 
@@ -36,3 +38,5 @@ void ModeAvoidADSB::run()
     //       position and velocity requests will be ignored while the vehicle is not in guided mode
     ModeGuided::run();
 }
+
+#endif  // AP_ADSB_AVOIDANCE_ENABLED

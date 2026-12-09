@@ -52,36 +52,41 @@ bool MissionItemProtocol_Fence::get_item_as_mission_item(uint16_t seq,
         ret_cmd = MAV_CMD_NAV_FENCE_CIRCLE_INCLUSION;
         p1 = fenceitem.radius;
         break;
+    case AC_PolyFenceType::HOME_CIRCLE_INCLUSION:
+        ret_cmd = MAV_CMD_NAV_FENCE_HOME_CIRCLE_INCLUSION;
+        p1 = fenceitem.radius;
+        break;
+#if AC_POLYFENCE_CIRCLE_INT_SUPPORT_ENABLED
     case AC_PolyFenceType::CIRCLE_EXCLUSION_INT:
     case AC_PolyFenceType::CIRCLE_INCLUSION_INT:
         // should never have an AC_PolyFenceItem with these types
         INTERNAL_ERROR(AP_InternalError::error_t::flow_of_control);
         FALLTHROUGH;
+#endif  // AC_POLYFENCE_CIRCLE_INT_SUPPORT_ENABLED
     case AC_PolyFenceType::END_OF_STORAGE:
         return false;
     }
 
-    ret_packet.command = ret_cmd;
-    ret_packet.param1 = p1;
-    ret_packet.x = fenceitem.loc.x;
-    ret_packet.y = fenceitem.loc.y;
-    ret_packet.z = 0;
-    ret_packet.mission_type = MAV_MISSION_TYPE_FENCE;
+    ret_packet = {
+        param1: p1,
+        x: fenceitem.loc.x,
+        y: fenceitem.loc.y,
+        z: 0,
+        seq: seq,
+        command: uint16_t(ret_cmd),
+        mission_type: MAV_MISSION_TYPE_FENCE,
+    };
 
     return true;
 }
 
-MAV_MISSION_RESULT MissionItemProtocol_Fence::get_item(const GCS_MAVLINK &_link,
-                                                       const mavlink_message_t &msg,
-                                                       const mavlink_mission_request_int_t &packet,
-                                                       mavlink_mission_item_int_t &ret_packet)
+MAV_MISSION_RESULT MissionItemProtocol_Fence::get_item(uint16_t seq, mavlink_mission_item_int_t &ret_packet)
 {
-    const auto num_stored_items = _fence.polyfence().num_stored_items();
-    if (packet.seq > num_stored_items) {
+    if (seq >= _fence.polyfence().num_stored_items()) {
         return MAV_MISSION_INVALID_SEQUENCE;
     }
 
-    if (!get_item_as_mission_item(packet.seq, ret_packet)) {
+    if (!get_item_as_mission_item(seq, ret_packet)) {
         return MAV_MISSION_ERROR;
     }
 
@@ -98,12 +103,17 @@ uint16_t MissionItemProtocol_Fence::item_count() const
 
 MAV_MISSION_RESULT MissionItemProtocol_Fence::convert_MISSION_ITEM_INT_to_AC_PolyFenceItem(const mavlink_mission_item_int_t &mission_item_int, AC_PolyFenceItem &ret)
 {
-    if (mission_item_int.frame != MAV_FRAME_GLOBAL &&
-        mission_item_int.frame != MAV_FRAME_GLOBAL_INT &&
-        mission_item_int.frame != MAV_FRAME_GLOBAL_RELATIVE_ALT &&
-        mission_item_int.frame != MAV_FRAME_GLOBAL_RELATIVE_ALT_INT &&
-        mission_item_int.frame != MAV_FRAME_GLOBAL_TERRAIN_ALT &&
-        mission_item_int.frame != MAV_FRAME_GLOBAL_TERRAIN_ALT_INT) {
+    switch (mission_item_int.frame) {
+    case MAV_FRAME_GLOBAL:
+    case MAV_FRAME_GLOBAL_RELATIVE_ALT:
+    case MAV_FRAME_GLOBAL_TERRAIN_ALT:
+#if AP_MAVLINK_GLOBAL_INT_FRAMES_ENABLED
+    case MAV_FRAME_GLOBAL_INT:
+    case MAV_FRAME_GLOBAL_RELATIVE_ALT_INT:
+    case MAV_FRAME_GLOBAL_TERRAIN_ALT_INT:
+#endif  // AP_MAVLINK_GLOBAL_INT_FRAMES_ENABLED
+        break;
+    default:
         return MAV_MISSION_UNSUPPORTED_FRAME;
     }
 
@@ -131,6 +141,10 @@ MAV_MISSION_RESULT MissionItemProtocol_Fence::convert_MISSION_ITEM_INT_to_AC_Pol
         break;
     case MAV_CMD_NAV_FENCE_CIRCLE_INCLUSION:
         ret.type = AC_PolyFenceType::CIRCLE_INCLUSION;
+        ret.radius = mission_item_int.param1;
+        break;
+    case MAV_CMD_NAV_FENCE_HOME_CIRCLE_INCLUSION:
+        ret.type = AC_PolyFenceType::HOME_CIRCLE_INCLUSION;
         ret.radius = mission_item_int.param1;
         break;
     default:

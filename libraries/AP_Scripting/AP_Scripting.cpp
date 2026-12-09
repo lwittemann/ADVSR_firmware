@@ -15,13 +15,16 @@
 
 #include "AP_Scripting_config.h"
 
-#if AP_SCRIPTING_ENABLED
+#if AP_SCRIPTING_LUA_ENABLED
 
 #include <AP_Scripting/AP_Scripting.h>
+#include <AP_RCTelemetry/AP_CRSF_Telem.h>
 #include <AP_HAL/AP_HAL.h>
 #include <GCS_MAVLink/GCS.h>
+#include <AP_Arming/AP_Arming.h>
 
 #include "lua_scripts.h"
+#include "AP_Scripting_helpers.h"
 
 // ensure that we have a set of stack sizes, and enforce constraints around it
 // except for the minimum size, these are allowed to be defined by the build system
@@ -268,7 +271,7 @@ void AP_Scripting::init_serialdevice_ports(void) {
 }
 #endif
 
-#if HAL_GCS_ENABLED
+#if HAL_MAVLINK_BINDINGS_ENABLED
 MAV_RESULT AP_Scripting::handle_command_int_packet(const mavlink_command_int_t &packet) {
     switch ((SCRIPTING_CMD)packet.param1) {
         case SCRIPTING_CMD_REPL_START:
@@ -291,15 +294,6 @@ MAV_RESULT AP_Scripting::handle_command_int_packet(const mavlink_command_int_t &
 }
 #endif
 
-/*
-  avoid optimisation of the thread function. This avoids nasty traps
-  where setjmp/longjmp does not properly handle save/restore of
-  floating point registers on exceptions. This is an extra protection
-  over the top of the fix in luaD_rawrunprotected() for the same issue
- */
-#pragma GCC push_options
-#pragma GCC optimize ("O0")
-
 void AP_Scripting::thread(void) {
     while (true) {
         // reset flags
@@ -316,6 +310,10 @@ void AP_Scripting::thread(void) {
             // clear data in serial buffers that the script wasn't ready to
             // receive
             _serialdevice.clear();
+#endif
+#if AP_ARMING_ENABLED && AP_ARMING_AUX_AUTH_ENABLED
+            // Clear any dangling pre-arms from previous script loads
+            AP_Arming::get_singleton()->reset_all_aux_auths();
 #endif
             // run won't return while scripting is still active
             lua->run();
@@ -356,6 +354,10 @@ void AP_Scripting::thread(void) {
         // clear data in serial buffers that hasn't been transmitted
         _serialdevice.clear();
 #endif
+
+#if AP_CRSF_SCRIPTING_ENABLED
+        AP::crsf_telem()->clear_menus();
+#endif // AP_CRSF_SCRIPTING_ENABLED
         
         // Clear blocked commands
         {
@@ -387,7 +389,6 @@ void AP_Scripting::thread(void) {
         }
     }
 }
-#pragma GCC pop_options
 
 void AP_Scripting::handle_mission_command(const AP_Mission::Mission_Command& cmd_in)
 {
@@ -472,7 +473,7 @@ void AP_Scripting::restart_all()
     _stop = true;
 }
 
-#if HAL_GCS_ENABLED
+#if HAL_MAVLINK_BINDINGS_ENABLED
 void AP_Scripting::handle_message(const mavlink_message_t &msg, const mavlink_channel_t chan) {
     if (mavlink_data.rx_buffer == nullptr) {
         return;
@@ -507,7 +508,7 @@ bool AP_Scripting::is_handling_command(uint16_t cmd_id)
 
     return false;
 }
-#endif // HAL_GCS_ENABLED
+#endif // HAL_MAVLINK_BINDINGS_ENABLED
 
 // Update called at 1Hz from AP_Vehicle
 void AP_Scripting::update() {
@@ -543,4 +544,4 @@ namespace AP {
     }
 }
 
-#endif  // AP_SCRIPTING_ENABLED
+#endif  // AP_SCRIPTING_LUA_ENABLED

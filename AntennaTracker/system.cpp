@@ -13,12 +13,9 @@ void Tracker::init_ardupilot()
     // initialise battery
     battery.init();
 
-    // init baro before we start the GCS, so that the CLI baro test works
     barometer.set_log_baro_bit(MASK_LOG_IMU);
     barometer.init();
 
-    // setup telem slots with serial ports
-    gcs().setup_uarts();
     // update_send so that if the first packet we receive happens to
     // be an arm message we don't trigger an internal error when we
     // try to initialise stream rates in the main loop.
@@ -46,7 +43,6 @@ void Tracker::init_ardupilot()
 #endif
 
     // initialise rc channels including setting mode
-    rc().convert_options(RC_Channel::AUX_FUNC::ARMDISARM_UNUSED, RC_Channel::AUX_FUNC::ARMDISARM);
     rc().init();
 
     // initialise servos
@@ -124,8 +120,7 @@ bool Tracker::set_home_to_current_location(bool lock)
 bool Tracker::set_home(const Location &temp, bool lock)
 {
     // check EKF origin has been set
-    Location ekf_origin;
-    if (ahrs.get_origin(ekf_origin)) {
+    if (ahrs.has_origin()) {
         if (!ahrs.set_home(temp)) {
             return false;
         }
@@ -178,6 +173,8 @@ void Tracker::set_mode(Mode &newmode, const ModeReason reason)
     }
     mode = &newmode;
 
+    mode->enter();
+
     if (mode->requires_armed_servos()) {
         arm_servos();
     } else {
@@ -190,7 +187,7 @@ void Tracker::set_mode(Mode &newmode, const ModeReason reason)
 #endif
     gcs().send_message(MSG_HEARTBEAT);
 
-    nav_status.bearing = ahrs.yaw_sensor * 0.01f;
+    nav_status.bearing = ahrs.get_yaw_deg();
 }
 
 bool Tracker::set_mode(const uint8_t new_mode, const ModeReason reason)
@@ -247,7 +244,7 @@ bool Tracker::should_log(uint32_t mask)
 bool AP_AdvancedFailsafe::gcs_terminate(bool should_terminate, const char *reason) {return false;}
 AP_AdvancedFailsafe *AP::advancedfailsafe() { return nullptr; }
 #endif  // AP_ADVANCEDFAILSAFE_ENABLED
-#if HAL_ADSB_ENABLED
+#if AP_ADSB_AVOIDANCE_ENABLED
 // dummy method to avoid linking AP_Avoidance
 AP_Avoidance *AP::ap_avoidance() { return nullptr; }
 #endif

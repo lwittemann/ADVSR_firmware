@@ -25,6 +25,7 @@
 #include <AP_BoardConfig/AP_BoardConfig.h>
 #include <AP_Arming/AP_Arming.h>
 #include <AP_Vehicle/AP_Vehicle.h>
+#include <AP_InertialSensor/AP_InertialSensor.h>
 #if APM_BUILD_COPTER_OR_HELI || APM_BUILD_TYPE(APM_BUILD_ArduPlane)
 #include <AP_Motors/AP_Motors.h>
 #endif
@@ -154,7 +155,7 @@ const AP_Param::GroupInfo AP_GyroFFT::var_info[] = {
 
     // @Param: HMNC_PEAK
     // @DisplayName: FFT harmonic peak target
-    // @Description: The FFT harmonic peak target that should be returned by FTN1.PkAvg. The resulting value will be used by the harmonic notch if configured to track the FFT frequency. By default the appropriate peak is auto-detected based on the harmonic fit between peaks and the energy-weighted average frequency on roll on pitch is used. Setting this to 1 will always target the highest energy peak. Setting this to 2 will target the highest energy peak that is lower in frequency than the highest energy peak. Setting this to 3 will target the highest energy peak that is higher in frequency than the highest energy peak. Setting this to 4 will target the highest energy peak on the roll axis only and only the roll frequency will be used (some vehicles have a much more pronounced peak on roll). Setting this to 5 will target the highest energy peak on the pitch axis only and only the pitch frequency will be used (some vehicles have a much more pronounced peak on roll).
+    // @Description: The FFT harmonic peak target that should be returned by FTN1.PkAvg. The resulting value will be used by the harmonic notch if configured to track the FFT frequency. By default the appropriate peak is auto-detected based on the harmonic fit between peaks and the energy-weighted average frequency on roll and pitch is used. Setting this to 1 will always target the highest energy peak. Setting this to 2 will target the highest energy peak that is lower in frequency than the highest energy peak. Setting this to 3 will target the highest energy peak that is higher in frequency than the highest energy peak. Setting this to 4 will target the highest energy peak on the roll axis only and only the roll frequency will be used (some vehicles have a much more pronounced peak on roll). Setting this to 5 will target the highest energy peak on the pitch axis only and only the pitch frequency will be used (some vehicles have a much more pronounced peak on pitch).
     // @Values: 0:Auto,1:Center Frequency,2:Lower-Shoulder Frequency,3:Upper-Shoulder Frequency,4:Roll-Axis,5:Pitch-Axis
     // @User: Advanced
     AP_GROUPINFO("HMNC_PEAK", 13, AP_GyroFFT, _harmonic_peak, 0),
@@ -200,7 +201,7 @@ AP_GyroFFT::AP_GyroFFT()
 }
 
 // initialize the FFT parameters and engine
-void AP_GyroFFT::init(uint16_t loop_rate_hz)
+__INITFUNC__ void AP_GyroFFT::init(uint16_t loop_rate_hz)
 {
     // if FFT analysis is not enabled we don't want to allocate any of the associated resources
     if (!_enable) {
@@ -257,7 +258,7 @@ void AP_GyroFFT::init(uint16_t loop_rate_hz)
             }
         }
     }
-    _current_sample_mode = _sample_mode;
+    _current_sample_mode = _sample_mode & 0x07; // mask matches previous 3 bit storage and param range
 
     _ref_energy = NEW_NOTHROW Vector3f[_window_size];
     if (_ref_energy == nullptr) {
@@ -428,6 +429,11 @@ void AP_GyroFFT::update()
     }
 }
 
+uint16_t AP_GyroFFT::get_available_samples(uint8_t axis)
+{
+    return _sample_mode == 0 ?_ins->get_raw_gyro_window(axis).available() : _downsampled_gyro_data[axis].available();
+}
+
 // analyse gyro data using FFT, returns number of samples still held
 // called from FFT thread
 uint16_t AP_GyroFFT::run_cycle()
@@ -477,6 +483,19 @@ uint16_t AP_GyroFFT::run_cycle()
 
 #if AP_SIM_ENABLED && HAL_LOGGING_ENABLED
     // extra logging when running simulations
+    // @LoggerMessage: FTN3
+    // @Description: Additional FFT Noise Frequency Peak
+    // @Field: TimeUS: microseconds since system startup
+    // @Field: Id: update axis
+    // @Field: Pk1: Peak 1 frequency
+    // @Field: Pk2: Peak 2 frequency
+    // @Field: Pk3: Peak 3 Frequency
+    // @Field: Bw1: Peak 1 noise bandwidth
+    // @Field: Bw2: Peak 2 noise bandwidth
+    // @Field: Bw3: Peak 3 noise bandwidth
+    // @Field: En1: Peak 1 Maximum energy
+    // @Field: En2: Peak 2 Maximum energy
+    // @Field: En3: Peak 3 Maximum energy
     AP::logger().WriteStreaming(
         "FTN3",
         "TimeUS,Id,Pk1,Pk2,Pk3,Bw1,Bw2,Bw3,En1,En2,En3",
@@ -763,7 +782,7 @@ void AP_GyroFFT::stop_notch_tune()
     float harmonic = calculate_notch_frequency(freqs, numpeaks, _harmonic_fit, harmonics);
 
     GCS_SEND_TEXT(MAV_SEVERITY_INFO, "FFT: Found peaks at %.1f/%.1f/%.1fHz", freqs[0], freqs[1], freqs[2]);
-    GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "FFT: Selected %.1fHz\n", harmonic);
+    GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "FFT: Selected %.1fHz", harmonic);
 
     // if we don't have a throttle value then all bets are off
     if (is_zero(_avg_throttle_out) || is_zero(harmonic)) {
@@ -1417,7 +1436,7 @@ float AP_GyroFFT::self_test(float frequency, FloatBuffer& test_window)
 {
     test_window.clear();
     for(uint16_t i = 0; i < _state->_window_size; i++) {
-        if (!test_window.push(sinf(2.0f * M_PI * frequency * i / _fft_sampling_rate_hz) * ToRad(20) * 2000)) {
+        if (!test_window.push(sinf(2.0f * M_PI * frequency * i / _fft_sampling_rate_hz) * radians(20) * 2000)) {
             AP_HAL::panic("Could not create FFT test window");
         }
     }
